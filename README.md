@@ -113,3 +113,7 @@ The `twin+rules` condition and Haiku 5.5 runs are in progress.
 - The rule baseline was corrected once after seeing test-set errors: drift and wear are now told apart by the sign of the valve residual. Later tuning uses the dev set only.
 - No justification has been graded for grounding yet. The plan is to add an LLM judge that checks each claim against the tool output.
 - An earlier version required a "thought" field on every tool call, documenting the agent's reasoning. Sonnet 5.5 refused those requests as reasoning extraction, so the field was removed.
+
+## License
+
+MIT, see [LICENSE](LICENSE). This covers the code in this repository only, not the AgentRCA reference code, which has its own license.
