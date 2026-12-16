@@ -75,37 +75,44 @@ uv run python run.py report
 
 ## Results
 
-December 2026. Sonnet 5.5 with adaptive thinking at effort `medium`, 105 test windows, 3 runs per condition. Top-1 is the share of windows where the true state is ranked first, top-2 where it is in the first two. Both are balanced across the seven states. ± is the standard deviation across runs.
+December 2026. Sonnet 5.5 and Haiku 5.5 with adaptive thinking at effort `medium`, 105 test windows, 3 runs per condition and model. Top-1 is the share of windows where the true state is ranked first, top-2 where it is in the first two. Both are balanced across the seven states. ± is the standard deviation across runs. "Stable" counts the windows that got the same first choice in all 3 runs.
 
-| Condition | Top-1 | Top-2 | Same top-1 in all 3 runs |
-|---|---|---|---|
-| `raw` | 47.9% ± 1.6 | 92.7% | 85 / 105 |
-| `stats` | 77.8% ± 0.9 | 100% | 100 / 105 |
-| `twin` | **90.5% ± 0.8** | 100% | 103 / 105 |
-| Rules, no LLM | 89.5% | 96.2% | — |
-| Supervised, 5 labels per state | 55.0% | 72.4% | — |
-| Supervised, 20 labels per state | 74.5% | 87.6% | — |
-| Supervised, 60 labels per state | 84.8% | 94.3% | — |
+| Condition | Sonnet top-1 | Sonnet top-2 | Sonnet stable | Haiku top-1 | Haiku top-2 | Haiku stable |
+|---|---|---|---|---|---|---|
+| `raw` | 47.9% ± 1.6 | 92.7% | 85 / 105 | 54.6% ± 2.5 | 95.2% | 76 / 105 |
+| `stats` | 77.8% ± 0.9 | 100% | 100 / 105 | 76.8% ± 0.4 | 100% | 99 / 105 |
+| `twin` | 90.5% ± 0.8 | 100% | 103 / 105 | 87.6% ± 0.0 | 100% | 100 / 105 |
+| `twin+rules` | **91.4% ± 0.0** | 100% | 105 / 105 | 87.6% ± 0.8 | 99.7% | 100 / 105 |
 
-Per-state top-1:
+| Baseline, no LLM | Top-1 | Top-2 |
+|---|---|---|
+| Rules | 89.5% | 96.2% |
+| Supervised, 5 labels per state | 55.0% | 72.4% |
+| Supervised, 20 labels per state | 74.5% | 87.6% |
+| Supervised, 60 labels per state | 84.8% | 94.3% |
 
-| State | `raw` | `stats` | `twin` |
-|---|---|---|---|
-| normal | 100% | 100% | 100% |
-| pt101_drift | 33% | 47% | 89% |
-| impeller_wear | 24% | 91% | 100% |
-| cavitation | 24% | 76% | 67% |
-| clogged_strainer | 40% | 73% | 78% |
-| xv101_throttled | 47% | 58% | 100% |
-| motor_bearing_fault | 67% | 100% | 100% |
+Per-state top-1, Sonnet 5.5:
+
+| State | `raw` | `stats` | `twin` | `twin+rules` |
+|---|---|---|---|---|
+| normal | 100% | 100% | 100% | 100% |
+| pt101_drift | 33% | 47% | 89% | 93% |
+| impeller_wear | 24% | 91% | 100% | 100% |
+| cavitation | 24% | 76% | 67% | 67% |
+| clogged_strainer | 40% | 73% | 78% | 80% |
+| xv101_throttled | 47% | 58% | 100% | 100% |
+| motor_bearing_fault | 67% | 100% | 100% | 100% |
 
 - **Each part of the twin adds accuracy.** Statistics add 30 points over raw data and physics adds 13 more. Both gaps are many times the run-to-run spread.
 - **Physics helps most on faults that statistics barely show.** These are a drifting transmitter and a partly closed isolation valve. In both, one reading disagrees with the pump curve while every tag still looks close to normal on its own.
+- **A signature table in the prompt adds almost nothing.** `twin+rules` scores one window higher than `twin` with Sonnet and the same with Haiku. It does make Sonnet fully consistent: the same first choice in all 3 runs on every window.
+- **The tools matter more than the model.** Haiku 5.5, at a twentieth of Sonnet's price per token, is within 3 points of Sonnet with the twin and within 1 point with statistics only. Haiku makes more tool calls (3.6 against 2.4 per diagnosis) and, with statistics only, flags 4% of normal windows as faults, which Sonnet never does. Without tools Haiku scores higher than Sonnet. Both are far from usable there.
 - **No labels needed.** The `twin` agent beats the supervised classifier even when the classifier gets 60 labeled windows per state.
-- **The agent ties the rule table.** Given the same evidence, the agent and the rules score within one window of each other. They fail differently. The rules raise false alarms on normal windows. The agent never does, but it calls the mildest faults normal: all but one `twin` miss in the first run had severity 0.13 or below. The agent's advantage is a written justification citing the evidence, not higher accuracy.
-- **The errors run the opposite way from the paper's.** On the Tennessee Eastman benchmark, the paper's agent recognized normal operation only 27% of the time. Here normal is always recognized, and the remaining errors are faults below the noise floor and cavitation mistaken for a clogged strainer.
+- **The agent ties the rule table.** Given the same evidence, the best agent scores two windows above the rules, within noise. They fail differently. The rules raise false alarms on normal windows. The agent never does with the twin, but it calls the mildest faults normal: all but one `twin` miss in the first Sonnet run had severity 0.13 or below. The agent's advantage is a written justification citing the evidence, not higher accuracy.
+- **The errors run the opposite way from the paper's.** On the Tennessee Eastman benchmark, the paper's agent recognized normal operation only 27% of the time. Here normal is recognized every time with the twin, and the remaining errors are faults below the noise floor and cavitation mistaken for a clogged strainer.
+- **Confidence carries some signal.** For Sonnet with the twin, stated confidence averages 0.79 on right answers and 0.64 on wrong ones.
 
-The `twin+rules` condition and Haiku 5.5 runs are in progress.
+The full set of 2,520 diagnoses cost about $16.50 on Sonnet 5.5 and $1.40 on Haiku 5.5.
 
 ### Caveats
 
