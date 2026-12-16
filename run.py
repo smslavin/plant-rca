@@ -4,6 +4,8 @@
   uv run python run.py diagnose --condition twin --limit 7 --set dev
   uv run python run.py diagnose --condition twin --repeats 3
   uv run python run.py report
+  uv run python run.py judge --judges opus,gemini --repeat 0      # grounding of justifications
+  uv run python run.py judge-report
 
 diagnose appends to results/diagnose.jsonl and skips (case, condition, model, repeat)
 already done, so an interrupted run resumes.
@@ -28,6 +30,7 @@ from plantrca.station import STATES
 
 RESULTS = Path(__file__).resolve().parent / "results"
 DIAG = RESULTS / "diagnose.jsonl"
+JUDGE = RESULTS / "judge.jsonl"
 
 
 def balanced(rows: list[dict], key: str) -> float:
@@ -105,6 +108,93 @@ def cmd_report(_):
         print("   per state top-1: " + ", ".join(f"{s} {v:.0%}" for s, v in per.items()))
 
 
+def _rows(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def cmd_judge(a):
+    from plantrca import judge as J
+
+    cases = {c.id: c for c in test_set()}
+    rows = [
+        r for r in _rows(DIAG)
+        if r["error"] is None and r["case"] in cases and r["repeat"] in a.repeat
+        and (not a.condition or r["condition"] in a.condition) and (not a.model or r["model"] in a.model)
+    ]
+    if a.limit:
+        # Spread across (condition, model, state) so a small pilot covers every cell.
+        per = defaultdict(list)
+        for r in rows:
+            per[(r["condition"], r["model"], r["state"])].append(r)
+        rows = [r for grp in itertools.zip_longest(*per.values()) for r in grp if r][: a.limit]
+    key = lambda r, j: (r["case"], r["condition"], r["model"], r["repeat"], j, a.grade_pass)
+    done = {(g["case"], g["condition"], g["model"], g["repeat"], g["judge"], g["pass"]) for g in _rows(JUDGE)}
+    jobs = [(r, j) for j in a.judges.split(",") for r in rows if key(r, j) not in done]
+    print(f"{len(jobs)} gradings to run")
+    usage = llm.Usage()
+
+    def one(r, j):
+        try:
+            g = llm.judge(j, J.SYSTEM, J.user_message(r, cases[r["case"]]), J.Grading, usage)
+            return dict(grading=g.model_dump(), **J.summarize(g), error=None)
+        except Exception as e:  # recorded, the batch carries on
+            return dict(error=f"{type(e).__name__}: {e}")
+
+    RESULTS.mkdir(exist_ok=True)
+    with ThreadPoolExecutor(a.workers) as ex, JUDGE.open("a") as f:
+        futs = {ex.submit(one, r, j): (r, j) for r, j in jobs}
+        for fut in as_completed(futs):
+            r, j = futs[fut]
+            out = dict(case=r["case"], state=r["state"], condition=r["condition"], model=r["model"], repeat=r["repeat"],
+                       judge=j, **{"pass": a.grade_pass}, top1=r["ranking"][0] == r["state"], **fut.result())
+            f.write(json.dumps(out) + "\n")
+            f.flush()
+            if out["error"]:
+                print(f"{r['case']:24s} {r['condition']:10s} {j:6s} ERR {out['error'][:80]}")
+            else:
+                print(f"{r['case']:24s} {r['condition']:10s} {j:6s} claims={out['n_claims']:2d} "
+                      f"contra={out['contradicted']} nie={out['not_in_evidence']} follows={out['ranking_follows']}")
+    print(usage.line())
+
+
+def cmd_judge_report(_):
+    rows = [g for g in _rows(JUDGE) if g["error"] is None]
+    errs = sum(g["error"] is not None for g in _rows(JUDGE))
+    groups = defaultdict(list)
+    for g in rows:
+        if g["pass"] == 0:
+            groups[(g["condition"], g["model"], g["judge"])].append(g)
+    print(f"{'condition':11s} {'model':18s} {'judge':6s}    n  grounded  contra/just  not-in-ev/just  follows  grounded|right  grounded|wrong")
+    for (cond, model, j), g in sorted(groups.items()):
+        right = [x for x in g if x["top1"]]
+        wrong = [x for x in g if not x["top1"]]
+        m = lambda xs, k: f"{np.mean([x[k] for x in xs]):.0%}" if xs else "  -"
+        print(f"{cond:11s} {model:18s} {j:6s} {len(g):4d}  {m(g, 'grounded'):>8s}  {np.mean([x['contradicted'] for x in g]):11.2f}"
+              f"  {np.mean([x['not_in_evidence'] for x in g]):14.2f}  {m(g, 'ranking_follows'):>7s}"
+              f"  {m(right, 'grounded'):>14s}  {m(wrong, 'grounded'):>14s}")
+    # Judge agreement: same diagnosis graded by both judges.
+    by = defaultdict(dict)
+    for g in rows:
+        if g["pass"] == 0:
+            by[(g["case"], g["condition"], g["model"], g["repeat"])][g["judge"]] = g
+    both = [v for v in by.values() if len(v) == 2]
+    if both:
+        for k in ("grounded", "ranking_follows"):
+            agree = np.mean([v["opus"][k] == v["gemini"][k] for v in both])
+            print(f"judge agreement on {k}: {agree:.0%} of {len(both)} diagnoses")
+    # Re-grade noise: same judge, same diagnosis, pass 0 vs pass 1.
+    by = defaultdict(dict)
+    for g in rows:
+        by[(g["case"], g["condition"], g["model"], g["repeat"], g["judge"])][g["pass"]] = g
+    for j in sorted({g["judge"] for g in rows}):
+        pairs = [v for k, v in by.items() if k[4] == j and 0 in v and 1 in v]
+        if pairs:
+            agree = np.mean([v[0]["grounded"] == v[1]["grounded"] for v in pairs])
+            print(f"{j} re-grade agreement on grounded: {agree:.0%} of {len(pairs)}")
+    if errs:
+        print(f"judge errors: {errs}")
+
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -119,8 +209,18 @@ def main():
     d.add_argument("--limit", type=int)
     d.add_argument("--workers", type=int, default=4)
     sub.add_parser("report")
+    j = sub.add_parser("judge")
+    j.add_argument("--judges", default="opus,gemini")
+    j.add_argument("--condition", nargs="+", choices=["raw", "stats", "twin", "twin+rules"])
+    j.add_argument("--model", nargs="+")
+    j.add_argument("--repeat", type=int, nargs="+", default=[0])
+    j.add_argument("--limit", type=int)
+    j.add_argument("--pass", dest="grade_pass", type=int, default=0, help="1 = a second grading of the same diagnoses, for judge noise")
+    j.add_argument("--workers", type=int, default=6)
+    sub.add_parser("judge-report")
     a = p.parse_args()
-    {"baselines": cmd_baselines, "diagnose": cmd_diagnose, "report": cmd_report}[a.cmd](a)
+    {"baselines": cmd_baselines, "diagnose": cmd_diagnose, "report": cmd_report,
+     "judge": cmd_judge, "judge-report": cmd_judge_report}[a.cmd](a)
 
 
 if __name__ == "__main__":

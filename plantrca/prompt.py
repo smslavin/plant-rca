@@ -131,9 +131,11 @@ Do not jump to conclusions. Recommended order (the paper's: setpoints, then stat
 ROLE_AGENT = "You are a root cause analysis assistant for a water booster station. Diagnose one one-hour window of one-minute data using your tools.\n\n"
 ROLE_RAW = "You are a root cause analysis assistant for a water booster station. Diagnose one one-hour window of one-minute data, given as a table.\n\n"
 
-RAW_RULES = """\
+RAW_REFERENCE = "Typical normal values at 1200 gpm: PT-100 about 22 psi, PT-101 about 85 psi, PT-102 about 70 psi, FCV-101 about 60%, JT-101 about 48 A, VT-101 about 2.1 mm/s."
+
+RAW_RULES = f"""\
 ## 4. Task
-You have no tools and no record of normal operation beyond the descriptions above. Typical normal values at 1200 gpm: PT-100 about 22 psi, PT-101 about 85 psi, PT-102 about 70 psi, FCV-101 about 60%, JT-101 about 48 A, VT-101 about 2.1 mm/s.
+You have no tools and no record of normal operation beyond the descriptions above. {RAW_REFERENCE}
 Reason from the table, then call submit_diagnosis with your three most likely states, most likely first, and the probability that the first is correct.
 """
 

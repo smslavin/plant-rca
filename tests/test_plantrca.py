@@ -180,3 +180,36 @@ def test_stats_agent_cannot_call_physics(monkeypatch, tw):
     r = agent.diagnose(c, tw, "stats", llm.Usage())
     assert r.calls == [] and fake.calls[1]["messages"][-1]["content"][0]["is_error"] is True
     assert {t["name"] for t in fake.calls[0]["tools"]} == {"get_system_setpoints", "get_sensor_statistics", "get_sensor_correlations", "get_temporal_signatures", "submit_diagnosis"}
+
+
+def test_judge_sees_agent_evidence_but_not_label(tw):
+    from plantrca import judge as J
+
+    case = next(c for c in _test_set() if c.state == "pt101_drift")
+    box = Toolbox(tw, case.window, case.setpoint)
+    out = box.call("get_physics_residuals", {})
+    row = dict(case=case.id, state=case.state, condition="twin", model="claude-sonnet-5-5", repeat=0,
+               ranking=["pt101_drift", "impeller_wear", "normal"], confidence=0.8,
+               justification="PT-101 reads low against the pump curve.",
+               calls=[{"name": "get_physics_residuals", "input": {}, "output": out}])
+    msg = J.user_message(row, case)
+    assert out in msg and "PT-101 reads low" in msg
+    # The ranking names states, so check the label fields themselves stay out.
+    for leak in ("twin", "claude", "severity", case.id):
+        assert leak not in msg and leak not in J.SYSTEM
+
+    raw = dict(row, condition="raw", calls=[])
+    msg = J.user_message(raw, case)
+    assert "minute,PT-100" in msg and "Summary computed from that table" in msg and "PT-101 about 85 psi" in msg
+    assert f"{case.window[:, IDX['PT-101']].mean():.2f}" in msg
+
+
+def test_judge_summary_counts_grounded():
+    from plantrca.judge import Claim, Grading, summarize
+
+    ok = Claim(claim="a", verdict="supported", note="")
+    bad = Claim(claim="b", verdict="contradicted", note="")
+    assert summarize(Grading(claims=[ok, ok], ranking_follows=True, ranking_note=""))["grounded"]
+    s = summarize(Grading(claims=[ok, bad], ranking_follows=False, ranking_note=""))
+    assert not s["grounded"] and s["contradicted"] == 1 and not s["ranking_follows"]
+    assert not summarize(Grading(claims=[], ranking_follows=True, ranking_note=""))["grounded"]
