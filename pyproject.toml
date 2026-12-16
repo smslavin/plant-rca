@@ -1,0 +1,24 @@
+[project]
+name = "plant-rca"
+version = "0.1.0"
+description = "AgentRCA (Wei & Fink, 2026) on a plant assistant: can an LLM rank root causes on the PT-101 booster station from a normal-only twin, with no fault samples?"
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic",
+    "google-genai",
+    "numpy",
+    "pydantic>=2",
+    "python-dotenv",
+    "scikit-learn",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
