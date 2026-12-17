@@ -59,20 +59,20 @@ class Result:
         return json.dumps(asdict(self))
 
 
-def _check_ranking(ranking) -> str | None:
+def _check_ranking(ranking, states=STATES) -> str | None:
     if not isinstance(ranking, list) or len(ranking) != 3:
         return "ranking must list exactly three states."
     if len(set(ranking)) != 3:
         return "ranking must list three distinct states."
-    bad = [r for r in ranking if r not in STATES]
+    bad = [r for r in ranking if r not in states]
     if bad:
-        return f"unknown states {bad}; use exactly: {', '.join(STATES)}."
+        return f"unknown states {bad}; use exactly: {', '.join(states)}."
     return None
 
 
 def diagnose(case: Case, twin: Twin, condition: str, usage: llm.Usage, model: str = llm.AGENT_MODEL, repeat: int = 0, effort: str = "medium") -> Result:
+    """The booster station. pronto.diagnose is the same loop on the PRONTO facility."""
     res = Result(case.id, case.state, case.severity, condition, model, repeat)
-    t0 = time.time()
     box = Toolbox(twin, case.window, case.setpoint)
     if condition == "raw":
         tools = [SUBMIT]
@@ -80,7 +80,12 @@ def diagnose(case: Case, twin: Twin, condition: str, usage: llm.Usage, model: st
     else:
         tools = [EVIDENCE_TOOLS[n] for n in CONDITION_TOOLS[condition]] + [SUBMIT]
         user = f"Diagnose window {case.id}: one hour of one-minute data from the PT-101 booster station. Use your tools."
-    system = system_prompt(condition)
+    return run_loop(res, system_prompt(condition), user, tools, CONDITION_TOOLS[condition], box, STATES, usage, model, effort)
+
+
+def run_loop(res: Result, system: str, user: str, tools: list[dict], allowed: list[str], box, states, usage: llm.Usage, model: str, effort: str) -> Result:
+    """The tool-use loop shared by every plant. box.call(name, args) runs an evidence tool."""
+    t0 = time.time()
     messages: list[dict] = [{"role": "user", "content": user}]
     evidence_calls = 0
     nudges = 0
@@ -119,7 +124,7 @@ def diagnose(case: Case, twin: Twin, condition: str, usage: llm.Usage, model: st
         for b in uses:
             args = b.input if isinstance(b.input, dict) else {}
             if b.name == "submit_diagnosis":
-                err = _check_ranking(args.get("ranking"))
+                err = _check_ranking(args.get("ranking"), states)
                 if err:
                     results.append({"type": "tool_result", "tool_use_id": b.id, "content": err, "is_error": True})
                     continue
@@ -130,7 +135,7 @@ def diagnose(case: Case, twin: Twin, condition: str, usage: llm.Usage, model: st
                 results.append({"type": "tool_result", "tool_use_id": b.id, "content": "Diagnosis recorded."})
                 done = True
                 continue
-            if b.name not in CONDITION_TOOLS[condition]:
+            if b.name not in allowed:
                 results.append({"type": "tool_result", "tool_use_id": b.id, "content": f"Unknown tool {b.name}.", "is_error": True})
                 continue
             if evidence_calls >= MAX_EVIDENCE_CALLS:

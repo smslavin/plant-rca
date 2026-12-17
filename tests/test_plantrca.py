@@ -213,3 +213,47 @@ def test_judge_summary_counts_grounded():
     s = summarize(Grading(claims=[ok, bad], ranking_follows=False, ranking_note=""))
     assert not s["grounded"] and s["contradicted"] == 1 and not s["ranking_follows"]
     assert not summarize(Grading(claims=[], ranking_follows=True, ranking_note=""))["grounded"]
+
+
+# ---- PRONTO (skipped unless data/pronto/ holds the CSVs) ----
+
+def _pronto():
+    from plantrca import pronto as P
+
+    if not (P.DATA / "Testday2_merged.csv").exists():
+        pytest.skip("PRONTO data not downloaded")
+    train, test = P.split(P.load_windows())
+    return P, train, test
+
+
+def test_pronto_split_is_balanced_and_disjoint():
+    P, train, test = _pronto()
+    counts = {s: sum(c.state == s for c in test) for s in P.STATES}
+    assert len(set(counts.values())) == 1 and counts["normal"] >= 20
+    assert not {c.id for c in train} & {c.id for c in test}
+    assert all(c.state == "normal" for c in train)
+
+
+def test_pronto_tools_hide_labels_and_warn_off_envelope():
+    P, train, test = _pronto()
+    ref = P.Reference(train)
+    for c in test:
+        box = P.Toolbox(ref, c)
+        out = "\n".join(box.call(n, {"tags": []} if "tags" in str(P.EVIDENCE_TOOLS[n]) else {}) for n in P.CONDITION_TOOLS["stats"])
+        assert not any(s in out for s in P.STATES[1:]) and c.id not in out
+    slug = next(c for c in test if c.state == "slugging")
+    assert "[WARNING]" in P.Toolbox(ref, slug).get_system_setpoints()
+
+
+def test_pronto_agent_cannot_call_station_tools(monkeypatch):
+    P, train, test = _pronto()
+    script = [
+        _resp(_block("tool_use", id="1", name="get_physics_residuals", input={})),
+        _resp(_block("tool_use", id="2", name="submit_diagnosis", input={"ranking": ["normal", "slugging", "air_leakage"], "confidence": 0.5, "justification": "x"})),
+    ]
+    fake = FakeClient(script)
+    monkeypatch.setattr(llm, "claude", lambda: fake)
+    r = P.diagnose(test[0], P.Reference(train), "stats", llm.Usage())
+    assert r.error is None and r.calls == []
+    assert fake.calls[1]["messages"][-1]["content"][0]["is_error"]
+    assert "get_physics_residuals" not in str(fake.calls[0]["tools"])

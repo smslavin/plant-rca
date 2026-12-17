@@ -6,6 +6,8 @@
   uv run python run.py report
   uv run python run.py judge --judges opus,gemini --repeat 0      # grounding of justifications
   uv run python run.py judge-report
+  uv run python run.py pronto --condition stats --repeats 3       # real data, needs data/pronto/
+  uv run python run.py pronto-report
 
 diagnose appends to results/diagnose.jsonl and skips (case, condition, model, repeat)
 already done, so an interrupted run resumes.
@@ -31,6 +33,7 @@ from plantrca.station import STATES
 RESULTS = Path(__file__).resolve().parent / "results"
 DIAG = RESULTS / "diagnose.jsonl"
 JUDGE = RESULTS / "judge.jsonl"
+PRONTO = RESULTS / "pronto.jsonl"
 
 
 def balanced(rows: list[dict], key: str) -> float:
@@ -63,23 +66,19 @@ def cmd_diagnose(a):
     if a.state:
         cases = [c for c in cases if c.state == a.state]
     if a.limit:
-        # Spread the limit across states rather than taking the first state's windows.
-        per = defaultdict(list)
-        for c in cases:
-            per[c.state].append(c)
-        cases = [c for grp in itertools.zip_longest(*per.values()) for c in grp if c][: a.limit]
-    done = set()
-    if DIAG.exists():
-        for line in DIAG.read_text().splitlines():
-            r = json.loads(line)
-            if r["error"] is None:
-                done.add((r["case"], r["condition"], r["model"], r["repeat"]))
+        cases = _spread(cases, a.limit)
+    _run_jobs(cases, DIAG, a, lambda c, usage, rep: diagnose(c, tw, a.condition, usage, a.model, rep, a.effort))
+
+
+def _run_jobs(cases, path: Path, a, fn) -> None:
+    """Run fn(case, usage, repeat) for every (case, repeat) not yet in path; append results as they finish."""
+    done = {(r["case"], r["condition"], r["model"], r["repeat"]) for r in _rows(path) if r["error"] is None}
     jobs = [(c, rep) for rep in range(a.repeats) for c in cases if (c.id, a.condition, a.model, rep) not in done]
     print(f"{len(jobs)} diagnoses to run ({a.condition}, {a.model}, effort {a.effort})")
     usage = llm.Usage()
     RESULTS.mkdir(exist_ok=True)
-    with ThreadPoolExecutor(a.workers) as ex, DIAG.open("a") as f:
-        futs = {ex.submit(diagnose, c, tw, a.condition, usage, a.model, rep, a.effort): c for c, rep in jobs}
+    with ThreadPoolExecutor(a.workers) as ex, path.open("a") as f:
+        futs = {ex.submit(fn, c, usage, rep): c for c, rep in jobs}
         for fut in as_completed(futs):
             r = fut.result()
             f.write(r.to_json() + "\n")
@@ -89,23 +88,48 @@ def cmd_diagnose(a):
     print(usage.line())
 
 
+def _spread(cases, limit):
+    """The first `limit` cases, taken round-robin across states."""
+    per = defaultdict(list)
+    for c in cases:
+        per[c.state].append(c)
+    return [c for grp in itertools.zip_longest(*per.values()) for c in grp if c][:limit]
+
+
 def cmd_report(_):
-    rows = [json.loads(line) for line in DIAG.read_text().splitlines()] if DIAG.exists() else []
+    _report([r for r in _rows(DIAG) if r["case"].startswith("T-")], STATES)
+
+
+def _report(rows: list[dict], states) -> None:
     for r in rows:
         r["top1"] = bool(r["ranking"]) and r["ranking"][0] == r["state"]
         r["top2"] = r["state"] in r["ranking"][:2]
     groups = defaultdict(list)
     for r in rows:
-        if r["case"].startswith("T-"):
-            groups[(r["condition"], r["model"])].append(r)
+        groups[(r["condition"], r["model"])].append(r)
     for (cond, model), g in sorted(groups.items()):
         reps = sorted({r["repeat"] for r in g})
         t1 = [balanced([r for r in g if r["repeat"] == k], "top1") for k in reps]
         t2 = [balanced([r for r in g if r["repeat"] == k], "top2") for k in reps]
         errs = sum(r["error"] is not None for r in g)
         print(f"{cond:11s} {model:18s} n={len(g):4d} runs={len(reps)} top-1 {np.mean(t1):.1%} ± {np.std(t1):.1%}  top-2 {np.mean(t2):.1%}  errors {errs}")
-        per = {s: np.mean([r["top1"] for r in g if r["state"] == s]) for s in STATES}
+        per = {s: np.mean([r["top1"] for r in g if r["state"] == s]) for s in states}
         print("   per state top-1: " + ", ".join(f"{s} {v:.0%}" for s, v in per.items()))
+
+
+def cmd_pronto(a):
+    from plantrca import pronto as P
+
+    train, test = P.split(P.load_windows())
+    ref = P.Reference(train)
+    cases = _spread(test, a.limit) if a.limit else test
+    _run_jobs(cases, PRONTO, a, lambda c, usage, rep: P.diagnose(c, ref, a.condition, usage, a.model, rep, a.effort))
+
+
+def cmd_pronto_report(_):
+    from plantrca import pronto as P
+
+    _report(_rows(PRONTO), P.STATES)
 
 
 def _rows(path: Path) -> list[dict]:
@@ -218,9 +242,18 @@ def main():
     j.add_argument("--pass", dest="grade_pass", type=int, default=0, help="1 = a second grading of the same diagnoses, for judge noise")
     j.add_argument("--workers", type=int, default=6)
     sub.add_parser("judge-report")
+    pr = sub.add_parser("pronto", help="the real-data check on PRONTO (data in data/pronto/)")
+    pr.add_argument("--condition", choices=["raw", "stats"], default="stats")
+    pr.add_argument("--model", default=llm.AGENT_MODEL)
+    pr.add_argument("--effort", default="medium")
+    pr.add_argument("--repeats", type=int, default=1)
+    pr.add_argument("--limit", type=int)
+    pr.add_argument("--workers", type=int, default=4)
+    sub.add_parser("pronto-report")
     a = p.parse_args()
     {"baselines": cmd_baselines, "diagnose": cmd_diagnose, "report": cmd_report,
-     "judge": cmd_judge, "judge-report": cmd_judge_report}[a.cmd](a)
+     "judge": cmd_judge, "judge-report": cmd_judge_report,
+     "pronto": cmd_pronto, "pronto-report": cmd_pronto_report}[a.cmd](a)
 
 
 if __name__ == "__main__":
