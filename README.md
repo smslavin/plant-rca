@@ -69,6 +69,8 @@ uv run python run.py diagnose --condition twin --limit 7 --set dev
 uv run python run.py diagnose --condition twin --repeats 3       # full test set
 uv run python run.py diagnose --condition twin --model claude-haiku-5-5 --repeats 3
 uv run python run.py report
+uv run python run.py judge --judges opus,gemini --repeat 0      # grounding
+uv run python run.py judge-report
 ```
 
 `ANTHROPIC_API_KEY` goes in `.env`, or use `ant auth login`. `diagnose` can be resumed: it appends to `results/diagnose.jsonl` and skips any (case, condition, model, repeat) already there. The dev set (5 windows per state) is for tuning; the test set (15 per state, 105 windows) is not used for tuning.
@@ -114,11 +116,32 @@ Per-state top-1, Sonnet 5.5:
 
 The full set of 2,520 diagnoses cost about $16.50 on Sonnet 5.5 and $1.40 on Haiku 5.5.
 
+### Grounding of the justifications
+
+[plantrca/judge.py](plantrca/judge.py) checks whether each justification is backed by the evidence the agent saw. Two judges, Opus 5.5 and Gemini 3.8 Flash, get the same prompt. Each judge sees the agent's tool outputs, or for `raw` the data table and the reference values the agent was given. It never sees the true state, the model or the condition. The judge splits the justification into factual claims about the data and grades each one as supported, contradicted, or not in the evidence. A justification counts as grounded only if every claim is supported. The judge also records whether the evidence, taken as true, favours the agent's first choice over its second.
+
+All 840 first-run diagnoses were graded by both judges. Share of justifications graded as grounded:
+
+| Condition | Sonnet, Opus judge | Sonnet, Gemini judge | Haiku, Opus judge | Haiku, Gemini judge |
+|---|---|---|---|---|
+| `raw` | 78% | 90% | 63% | 93% |
+| `stats` | 84% | 95% | 66% | 90% |
+| `twin` | 79% | 91% | 66% | 93% |
+| `twin+rules` | 90% | 96% | 66% | 90% |
+
+- **The judges disagree, and Opus is closer to right.** They agree on grounding for 81% of diagnoses. In 158 of the 160 disagreements, Opus finds a problem that Gemini misses. In a hand check of 14 of those cases, 10 were real misreads, 3 were pedantic (for example "sigma" used loosely for a threshold score) and 1 was arguable.
+- **A misread usually means treating a flagged reading as normal.** For example, the justification says "the pump differential is essentially normal" when the tool flagged it ABNORMAL LOW, or says "the only strong anomaly" when a second tag was flagged SEVERE DECREASE.
+- **Haiku's accuracy hides weaker justifications.** With tools, Haiku is within 3 points of Sonnet on accuracy, but only 66% of its justifications are grounded, against 84% for Sonnet (by the Opus judge). Haiku's justifications make almost twice as many claims (15.9 against 8.9) and get more of them wrong.
+- **With the twin, an ungrounded justification is a warning sign.** In the `twin` and `twin+rules` conditions, 30% of diagnoses with an ungrounded justification were wrong, against 5% of those with a grounded one. With raw data or statistics only, grounding does not predict accuracy.
+- **The judges are mostly stable.** Re-grading 56 diagnoses a second time, Gemini gave the same grounding verdict every time and Opus 93% of the time.
+
+Grading cost about $47: $39 for Opus and $8 for Gemini.
+
 ### Caveats
 
 - The same person wrote the simulator and the state descriptions the agent reads, so the descriptions fit the simulated faults better than they would fit a real plant. A check on the PRONTO multiphase-flow dataset, which is real data, is planned.
 - The rule baseline was corrected once after seeing test-set errors: drift and wear are now told apart by the sign of the valve residual. Later tuning uses the dev set only.
-- No justification has been graded for grounding yet. The plan is to add an LLM judge that checks each claim against the tool output.
+- The grounding grades come from LLM judges that disagree on about one diagnosis in five. Only a small sample was checked by hand.
 - An earlier version required a "thought" field on every tool call, documenting the agent's reasoning. Sonnet 5.5 refused those requests as reasoning extraction, so the field was removed.
 
 ## License
