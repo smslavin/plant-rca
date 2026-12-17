@@ -78,5 +78,11 @@ def dev_set() -> list[Case]:
     return draw_cases(5, seed=2028, prefix="D")
 
 
+def fresh_set() -> list[Case]:
+    """A second test set, drawn after the error-guided fixes, to check them on unseen windows.
+    Same size and severity range as test_set(); its windows were not looked at before the runs."""
+    return draw_cases(15, seed=2029, prefix="F")
+
+
 def labeled_pool() -> list[Case]:
     return draw_cases(60, seed=4242, prefix="L")

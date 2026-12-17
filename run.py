@@ -27,7 +27,7 @@ import numpy as np
 from plantrca import llm
 from plantrca.agent import diagnose
 from plantrca.baselines import rules_rank, supervised_sweep
-from plantrca.dataset import dev_set, labeled_pool, test_set, twin
+from plantrca.dataset import dev_set, fresh_set, labeled_pool, test_set, twin
 from plantrca.station import STATES
 
 RESULTS = Path(__file__).resolve().parent / "results"
@@ -43,8 +43,15 @@ def balanced(rows: list[dict], key: str) -> float:
     return float(np.mean([np.mean(v) for v in by.values()]))
 
 
-def cmd_baselines(_):
-    tw, test = twin(), test_set()
+SETS = {"dev": (dev_set, "D-"), "test": (test_set, "T-"), "fresh": (fresh_set, "F-")}
+
+
+def _baselines_path(name: str) -> Path:
+    return RESULTS / ("baselines.json" if name == "test" else f"baselines_{name}.json")
+
+
+def cmd_baselines(a):
+    tw, test = twin(), SETS[a.set][0]()
     rule_rows = []
     for c in test:
         rk = rules_rank(tw, c.window)
@@ -52,7 +59,7 @@ def cmd_baselines(_):
     sup = supervised_sweep(labeled_pool(), test)
     out = dict(rules=rule_rows, supervised=sup)
     RESULTS.mkdir(exist_ok=True)
-    (RESULTS / "baselines.json").write_text(json.dumps(out, indent=1))
+    _baselines_path(a.set).write_text(json.dumps(out, indent=1))
     print(f"rules: top-1 {balanced(rule_rows, 'top1'):.1%}, top-2 {balanced(rule_rows, 'top2'):.1%}")
     for k, g in itertools.groupby(sup, key=lambda r: r["k"]):
         g = list(g)
@@ -62,7 +69,7 @@ def cmd_baselines(_):
 
 def cmd_diagnose(a):
     tw = twin()
-    cases = dev_set() if a.set == "dev" else test_set()
+    cases = SETS[a.set][0]()
     if a.state:
         cases = [c for c in cases if c.state == a.state]
     if a.limit:
@@ -96,8 +103,8 @@ def _spread(cases, limit):
     return [c for grp in itertools.zip_longest(*per.values()) for c in grp if c][:limit]
 
 
-def cmd_report(_):
-    _report([r for r in _rows(DIAG) if r["case"].startswith("T-")], STATES)
+def cmd_report(a):
+    _report([r for r in _rows(DIAG) if r["case"].startswith(SETS[a.set][1])], STATES)
 
 
 def _report(rows: list[dict], states) -> None:
@@ -130,6 +137,99 @@ def cmd_pronto_report(_):
     from plantrca import pronto as P
 
     _report(_rows(PRONTO), P.STATES)
+
+
+STATION_PAIRS = [("stats", "raw"), ("twin", "stats"), ("twin+rules", "twin"), ("twin+both", "twin"),
+                 ("twin+both", "twin+rules"), ("twin", "rules"), ("twin+rules", "rules"), ("twin+both", "rules")]
+PRONTO_PAIRS = [("stats", "raw"), ("stats+guide", "stats")]
+
+
+def cmd_stats(a):
+    """Uncertainty over windows, not only over repeats.
+
+    Each window scores the mean of its top-1 hits over repeats. Balanced accuracy is resampled
+    by drawing windows with replacement within each state (stratified bootstrap); paired
+    differences reuse the same draw for both conditions. McNemar's exact test compares the
+    per-window majority vote of two conditions on the windows where they disagree.
+    """
+    rng = np.random.default_rng(0)
+    if a.set == "pronto":
+        rows, pairs = _rows(PRONTO), PRONTO_PAIRS
+    else:
+        prefix = SETS[a.set][1]
+        rows = [r for r in _rows(DIAG) if r["case"].startswith(prefix)]
+        pairs = STATION_PAIRS
+        bpath = _baselines_path(a.set)
+        if bpath.exists():
+            rows += [dict(r, condition="rules", model="-", repeat=0, error=None) for r in json.loads(bpath.read_text())["rules"]]
+    score = defaultdict(lambda: defaultdict(list))  # (cond, model) -> case -> hits
+    state_of = {}
+    for r in rows:
+        if r["error"] is not None:
+            continue
+        score[(r["condition"], r["model"])][r["case"]].append(bool(r["ranking"]) and r["ranking"][0] == r["state"])
+        state_of[r["case"]] = r["state"]
+    cases_by_state = defaultdict(list)
+    for c, s in sorted(state_of.items()):
+        cases_by_state[s].append(c)
+    groups = {k: v for k, v in score.items() if len(v) == len(state_of)}
+    skipped = sorted(set(score) - set(groups))
+    draws = [[rng.choice(cs, size=len(cs)) for cs in cases_by_state.values()] for _ in range(a.boot)]
+
+    def boot(key):
+        m = {c: np.mean(h) for c, h in groups[key].items()}
+        point = np.mean([np.mean([m[c] for c in cs]) for cs in cases_by_state.values()])
+        dist = np.array([np.mean([np.mean([m[c] for c in d]) for d in draw]) for draw in draws])
+        return point, dist
+
+    n = len(state_of)
+    print(f"{a.set}: {n} windows, {len(cases_by_state)} states, {a.boot} stratified bootstrap draws over windows\n")
+    dists = {}
+    for key in sorted(groups):
+        point, dist = boot(key)
+        dists[key] = (point, dist)
+        lo, hi = np.percentile(dist, [2.5, 97.5])
+        reps = max(len(h) for h in groups[key].values())
+        print(f"{key[0]:11s} {key[1]:18s} runs={reps} top-1 {point:.1%}  95% CI {lo:.1%} to {hi:.1%}")
+    if skipped:
+        print("not every window has a result, skipped: " + ", ".join(f"{c}/{m}" for c, m in skipped))
+
+    def compare(ka, kb):
+        (pa, da), (pb, db) = dists[ka], dists[kb]
+        lo, hi = np.percentile(da - db, [2.5, 97.5])
+        maj = lambda k, c: np.mean(groups[k][c]) > 0.5
+        b = sum(maj(ka, c) and not maj(kb, c) for c in state_of)
+        c_ = sum(maj(kb, c) and not maj(ka, c) for c in state_of)
+        p = _mcnemar_exact(b, c_)
+        name = lambda k: k[0] if k[1] in ("-", ka[1] if k is kb else kb[1]) else f"{k[0]} ({k[1].replace('claude-', '')})"
+        print(f"{name(ka):>26s} - {name(kb):<26s} {pa - pb:+6.1%}  95% CI {lo:+.1%} to {hi:+.1%}  "
+              f"windows only A right {b:2d}, only B right {c_:2d}, McNemar p={p:.3f}")
+
+    models = sorted({m for _, m in groups if m != "-"})
+    print("\npaired differences (A - B), same windows:")
+    for m in models:
+        print(f"  {m}")
+        for ca, cb in pairs:
+            ka, kb = (ca, m), (cb, "-" if cb == "rules" else m)
+            if ka in groups and kb in groups:
+                compare(ka, kb)
+    if len(models) == 2:
+        print("  between models")
+        for cond in sorted({c for c, _ in groups}):
+            ka, kb = (cond, models[1]), (cond, models[0])
+            if ka in groups and kb in groups:
+                compare(ka, kb)
+
+
+def _mcnemar_exact(b: int, c: int) -> float:
+    """Two-sided exact McNemar test: binomial on the discordant windows."""
+    from math import comb
+
+    n = b + c
+    if n == 0:
+        return 1.0
+    k = min(b, c)
+    return min(1.0, 2 * sum(comb(n, i) for i in range(k + 1)) / 2**n)
 
 
 def _rows(path: Path) -> list[dict]:
@@ -222,17 +322,22 @@ def cmd_judge_report(_):
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("baselines")
+    bl = sub.add_parser("baselines")
+    bl.add_argument("--set", choices=["test", "fresh"], default="test")
     d = sub.add_parser("diagnose")
     d.add_argument("--condition", choices=["raw", "stats", "twin", "twin+rules", "twin+guide", "twin+desc", "twin+both"], default="twin")
     d.add_argument("--model", default=llm.AGENT_MODEL)
     d.add_argument("--effort", default="medium")
-    d.add_argument("--set", choices=["dev", "test"], default="test")
+    d.add_argument("--set", choices=list(SETS), default="test", help="fresh = second test set, drawn after the fixes")
     d.add_argument("--state", choices=STATES)
     d.add_argument("--repeats", type=int, default=1)
     d.add_argument("--limit", type=int)
     d.add_argument("--workers", type=int, default=4)
-    sub.add_parser("report")
+    rp = sub.add_parser("report")
+    rp.add_argument("--set", choices=list(SETS), default="test")
+    st = sub.add_parser("stats", help="bootstrap CIs over windows and paired McNemar tests")
+    st.add_argument("--set", choices=["test", "fresh", "pronto"], default="test")
+    st.add_argument("--boot", type=int, default=10000)
     j = sub.add_parser("judge")
     j.add_argument("--judges", default="opus,gemini")
     j.add_argument("--condition", nargs="+", choices=["raw", "stats", "twin", "twin+rules", "twin+guide", "twin+desc", "twin+both"])
@@ -253,7 +358,7 @@ def main():
     a = p.parse_args()
     {"baselines": cmd_baselines, "diagnose": cmd_diagnose, "report": cmd_report,
      "judge": cmd_judge, "judge-report": cmd_judge_report,
-     "pronto": cmd_pronto, "pronto-report": cmd_pronto_report}[a.cmd](a)
+     "pronto": cmd_pronto, "pronto-report": cmd_pronto_report, "stats": cmd_stats}[a.cmd](a)
 
 
 if __name__ == "__main__":
