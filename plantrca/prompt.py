@@ -140,12 +140,31 @@ Reason from the table, then call submit_diagnosis with your three most likely st
 """
 
 
+# ---- error-guided variants (2026-12-17): written after seeing test errors, so not zero-shot ----
+# Low-severity cavitation was called clogged_strainer every time: the agent saw VT-101 flagged
+# [SEVERE INCREASE] but dismissed it as small in mm/s and not erratic. Two candidate fixes,
+# checked on the dev set before the test set.
+
+GUIDE_SEVERITY = """\
+* A [SEVERE ...] or [ABNORMAL ...] tag is evidence even when the change looks small in engineering units: the threshold already accounts for how tightly that tag holds in normal operation. Do not discount a flagged reading because its absolute size is small.
+"""
+
+_CAV_OLD = "* Expected: PT-100 low; pump differential low and unsteady; VT-101 high and erratic; flow, discharge pressure and current become noisy or intermittent."
+_CAV_NEW = "* Expected: PT-100 low and VT-101 high. While cavitation is incipient, vibration is raised but steady; as it develops, the pump differential turns low and unsteady, VT-101 erratic, and flow, discharge pressure and current noisy or intermittent."
+_STR_OLD = "* Expected: PT-100 low and PT-101 low by about the same amount (the pump adds its normal head on top of a lower suction); the pump differential stays normal; flow, current and vibration stay normal and steady."
+_STR_NEW = _STR_OLD + " Raised vibration (VT-101) argues against a strainer: a strainer only adds pressure drop."
+assert _CAV_OLD in STATES_TEXT and _STR_OLD in STATES_TEXT
+STATES_TEXT_DESC = STATES_TEXT.replace(_CAV_OLD, _CAV_NEW).replace(_STR_OLD, _STR_NEW)
+
+
 def system_prompt(condition: str) -> str:
     """Conditions:
     raw         (1) the window as a table, no tools
     stats       (2a) the paper's evidence tools (statistics, correlations, temporal), no physics
     twin        (2b) stats + the physics-residual tool
     twin+rules  (3) twin + the fault signature table and the drift-vs-wear valve rule
+    twin+guide  twin + one line: trust flagged readings even when small (error-guided)
+    twin+desc   twin with the cavitation and strainer descriptions revised (error-guided)
     """
     head = ROLE_AGENT + STATION + "\n" + STATES_TEXT + "\n"
     if condition == "raw":
@@ -156,4 +175,8 @@ def system_prompt(condition: str) -> str:
         return head + GUIDANCE_TWIN + "\n" + WORKFLOW_TWIN
     if condition == "twin+rules":
         return head + GUIDANCE_TWIN + "\n" + SIGNATURES + "\n" + WORKFLOW_TWIN
+    if condition == "twin+guide":
+        return head + GUIDANCE_TWIN + GUIDE_SEVERITY + "\n" + WORKFLOW_TWIN
+    if condition == "twin+desc":
+        return ROLE_AGENT + STATION + "\n" + STATES_TEXT_DESC + "\n" + GUIDANCE_TWIN + "\n" + WORKFLOW_TWIN
     raise ValueError(condition)

@@ -176,6 +176,8 @@ CONDITION_TOOLS = {
     "stats": ["get_system_setpoints", "get_sensor_statistics", "get_sensor_correlations", "get_temporal_signatures"],
     "twin": list(EVIDENCE_TOOLS),
     "twin+rules": list(EVIDENCE_TOOLS),
+    "twin+guide": list(EVIDENCE_TOOLS),
+    "twin+desc": list(EVIDENCE_TOOLS),
 }
 
 SUBMIT = {

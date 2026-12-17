@@ -54,6 +54,7 @@ The agent may make at most 10 evidence calls. [plantrca/prompt.py](plantrca/prom
 | `stats` | The statistical tools only. This is the paper's toolset without the autoencoder. |
 | `twin` | The statistical tools plus physics residuals. |
 | `twin+rules` | As `twin`, plus a signature table in the prompt that maps residual patterns to states. |
+| `twin+guide`, `twin+desc` | Error-guided fixes to `twin`, added after the main runs; see below. |
 
 There are two non-LLM baselines:
 - **Rules**, which ranks states by hand-written scores computed from the same physics and statistics evidence.
@@ -115,6 +116,25 @@ Per-state top-1, Sonnet 5.5:
 - **Confidence carries some signal.** For Sonnet with the twin, stated confidence averages 0.79 on right answers and 0.64 on wrong ones.
 
 The full set of 2,520 diagnoses cost about $16.50 on Sonnet 5.5 and $1.40 on Haiku 5.5.
+
+### Fixing the cavitation errors (error-guided, not zero-shot)
+
+With the twin, every cavitation window at severity 0.10 or below was called a clogged strainer in all three runs, while every one at 0.13 or above was right. The evidence was there. On those windows, the tools flagged vibration as SEVERE INCREASE (VT-101 z = +4.4 to +10.9), while every clogged-strainer window had vibration within ±2.2, and the rule baseline got all five right. The agent saw the flag and dismissed it: "Vibration is only slightly high (+0.18 mm/s) … VT-101 isn't erratic." The cavitation description had said vibration is "high and erratic", and low-severity cavitation in the simulator raises vibration steadily.
+
+Two fixes were written after seeing these test errors, checked on the dev set, then run on the test set (Sonnet 5.5, 3 runs each):
+
+| Condition | Change from `twin` | Dev top-1 | Test top-1 | Cavitation | PT-101 drift |
+|---|---|---|---|---|---|
+| `twin` | — | 34 / 35 | 90.5% ± 0.8 | 67% | 89% |
+| `twin+guide` | One line of guidance: a flagged reading is evidence even when its absolute change looks small | 33 / 35 | 92.1% ± 0.4 | 69% | 98% |
+| `twin+desc` | Cavitation: vibration is raised but steady while incipient, erratic only once developed. Clogged strainer: raised vibration argues against it. | 35 / 35 | **95.9% ± 0.4** | 100% | 91% |
+
+- **The description edit fixes the confusion completely.** All 15 cavitation→strainer errors are gone, with no new error of any kind. The remaining misses are clogged strainers and drifts at the noise floor, called normal.
+- **The general guidance line fixes a different error.** It doesn't touch cavitation, but it cuts PT-101 drift called normal from 5 to 1. A drift's flagged residuals are small in psi, so this fits the failure the line describes: dismissing a flagged reading because it is small.
+- **With the description edit, the agent clearly passes the rule table** (95.9% against 89.5%), but only after a fix guided by test errors. The paper reports its own error-guided rules separately for the same reason (97.1% on PRONTO).
+- **The dev check is weak.** The dev set has only two low-severity cavitation windows.
+
+The two fixes have not been tried together. The fixes cost about $8.
 
 ### Grounding of the justifications
 
