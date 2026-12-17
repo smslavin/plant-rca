@@ -32,7 +32,7 @@ import numpy as np
 
 from plantrca import llm
 from plantrca.agent import Result, run_loop
-from plantrca.prompt import _COMMON_GUIDANCE
+from plantrca.prompt import _COMMON_GUIDANCE, GUIDE_SEVERITY
 from plantrca.tools import TOP, _tool, _z_tag
 from plantrca.twin import _corr, temporal_features
 
@@ -297,7 +297,7 @@ EVIDENCE_TOOLS = {
         {"tags": _TAGS},
     ),
 }
-CONDITION_TOOLS = {"raw": [], "stats": list(EVIDENCE_TOOLS)}
+CONDITION_TOOLS = {"raw": [], "stats": list(EVIDENCE_TOOLS), "stats+guide": list(EVIDENCE_TOOLS)}
 
 SUBMIT = {
     "name": "submit_diagnosis",
@@ -397,6 +397,9 @@ def system_prompt(condition: str) -> str:
         return ROLE + ", given as a table.\n\n" + FACILITY + "\n" + STATES_TEXT + "\n" + RAW_TASK
     if condition == "stats":
         return ROLE + " using your tools.\n\n" + FACILITY + "\n" + STATES_TEXT + "\n" + GUIDANCE + "\n" + WORKFLOW
+    if condition == "stats+guide":
+        # Transfer test: the station's error-guided severity line, unchanged, never tuned on PRONTO.
+        return ROLE + " using your tools.\n\n" + FACILITY + "\n" + STATES_TEXT + "\n" + GUIDANCE + GUIDE_SEVERITY + "\n" + WORKFLOW
     raise ValueError(condition)
 
 

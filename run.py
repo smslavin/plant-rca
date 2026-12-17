@@ -243,7 +243,7 @@ def main():
     j.add_argument("--workers", type=int, default=6)
     sub.add_parser("judge-report")
     pr = sub.add_parser("pronto", help="the real-data check on PRONTO (data in data/pronto/)")
-    pr.add_argument("--condition", choices=["raw", "stats"], default="stats")
+    pr.add_argument("--condition", choices=["raw", "stats", "stats+guide"], default="stats")
     pr.add_argument("--model", default=llm.AGENT_MODEL)
     pr.add_argument("--effort", default="medium")
     pr.add_argument("--repeats", type=int, default=1)

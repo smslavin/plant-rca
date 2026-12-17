@@ -184,6 +184,7 @@ PRONTO has no simple physics model, so the agent gets the statistical tools only
 |---|---|---|---|---|---|
 | Statistical tools | 73.7% ± 0.4 | 78.1% | 69.2% ± 1.6 | 85.4% | 89.5% without autoencoder, 90.8% with |
 | No tools | 40.3% ± 1.2 | 65.7% | 40.6% ± 0.4 | 59.7% | 28.3% |
+| Statistical tools + station's severity line (`stats+guide`) | 73.0% ± 0.4 | 76.2% | 68.9% ± 2.4 | 84.1% | — |
 
 The paper's no-tools baseline was set up differently: it gave the model the dataset's technical report and asked for a single answer.
 
@@ -194,6 +195,7 @@ Per-state top-1 with tools, Sonnet 5.5: normal 75%, air blockage 86%, air leakag
 - **Normal is missed only where the faults were run.** Every normal window at the eight other setpoints was diagnosed correctly. At the two setpoints shared with the fault tests (120 Sm3/h with 0.1 kg/s, and 150 Sm3/h with 0.5 kg/s), only 14 of 30 were. Those normal windows come from different test days, so day-to-day differences may look like faults against the pooled reference.
 - **Slugging is easy for the agent here, as in the paper's setup.** Slugging happens at low air flows with no recorded normal operation, so the setpoint tool reports no normal reference. The slugging description says slugging occurs outside the recorded normal setpoints.
 - **Sonnet's second choices are weak on real data:** its top-2 is only 4 points above its top-1, against 8 for the paper's agent.
+- **The station's severity fix does not carry over.** `stats+guide` adds the one piece of `twin+both` that applies here unchanged: the line telling the agent not to discount a flagged reading because it is small. The cavitation and strainer descriptions have no PRONTO counterpart, and PRONTO's descriptions were not tuned on its errors, since there is no PRONTO dev set. Accuracy stays flat (Sonnet 73.7% → 73.0%, Haiku 69.2% → 68.9%), but the errors move. Normal drops from 75% to 67% on Sonnet and from 70% to 56% on Haiku, while the faults gain a few points each. On the station the error was dismissing small flagged readings. Here it is telling two faults apart, and trusting the flags more mostly makes normal windows look faulty. The fix was specific to the station's error.
 
 The likeliest cause of the gap is the state descriptions. The paper's are hand-written and longer, and its own ablations show the prompt content matters. This has not been tested: the next step is to run this code with the paper's descriptions, locally and uncommitted because of their license, to see how much of the 16 points they recover.
 
@@ -202,10 +204,11 @@ To run it, put the three CSVs (`data/PRONTO/Testday{2,3,4}_merged.csv` in the pa
 ```bash
 uv run python run.py pronto --condition stats --repeats 3
 uv run python run.py pronto --condition raw --model claude-haiku-5-5 --repeats 3
+uv run python run.py pronto --condition stats+guide --repeats 3
 uv run python run.py pronto-report
 ```
 
-The PRONTO runs cost about $7.10 for 1,260 diagnoses.
+The PRONTO runs cost about $7.10 for 1,260 diagnoses, plus $3.50 for the 630 `stats+guide` diagnoses.
 
 ## Caveats
 
