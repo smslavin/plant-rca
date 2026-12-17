@@ -133,10 +133,11 @@ Two fixes were written after seeing these test errors, checked on the dev set, t
 - **The description edit fixes the confusion completely.** All 15 cavitation→strainer errors are gone, with no new error of any kind. The remaining misses are clogged strainers and drifts at the noise floor, called normal.
 - **The general guidance line fixes a different error.** It doesn't touch cavitation, but it cuts PT-101 drift called normal from 5 to 1. A drift's flagged residuals are small in psi, so this fits the failure the line describes: dismissing a flagged reading because it is small.
 - **The two fixes add up.** Together they reach 96.8%. Only 10 of 315 diagnoses are wrong: 9 are three clogged-strainer windows at severity 0.08–0.13, where suction pressure is within one standard deviation of normal (PT-100 |z| < 1), and 1 is a mild PT-101 drift. Each is called normal, which is probably as far as this evidence goes.
+- **The fixes carry over to Haiku 5.5, and close the gap between the models.** With `twin+both`, Haiku goes from 87.6% to 96.8% ± 0.4, the same score as Sonnet, with the same 10 errors on the same windows. Its 19 cavitation-called-strainer errors and 8 drifts called normal all go. Haiku's run cost $0.39.
 - **With both fixes, the agent clearly passes the rule table** (96.8% against 89.5%), but only after fixes guided by test errors. The paper reports its own error-guided rules separately for the same reason (97.1% on PRONTO).
 - **The dev check is weak.** The dev set has only two low-severity cavitation windows.
 
-The fixes cost about $12.
+The fixes cost about $12 on Sonnet and $0.39 on Haiku.
 
 ### Grounding of the justifications
 
