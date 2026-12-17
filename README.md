@@ -54,7 +54,7 @@ The agent may make at most 10 evidence calls. [plantrca/prompt.py](plantrca/prom
 | `stats` | The statistical tools only. This is the paper's toolset without the autoencoder. |
 | `twin` | The statistical tools plus physics residuals. |
 | `twin+rules` | As `twin`, plus a signature table in the prompt that maps residual patterns to states. |
-| `twin+guide`, `twin+desc` | Error-guided fixes to `twin`, added after the main runs; see below. |
+| `twin+guide`, `twin+desc`, `twin+both` | Error-guided fixes to `twin`, added after the main runs; see below. |
 
 There are two non-LLM baselines:
 - **Rules**, which ranks states by hand-written scores computed from the same physics and statistics evidence.
@@ -127,14 +127,16 @@ Two fixes were written after seeing these test errors, checked on the dev set, t
 |---|---|---|---|---|---|
 | `twin` | — | 34 / 35 | 90.5% ± 0.8 | 67% | 89% |
 | `twin+guide` | One line of guidance: a flagged reading is evidence even when its absolute change looks small | 33 / 35 | 92.1% ± 0.4 | 69% | 98% |
-| `twin+desc` | Cavitation: vibration is raised but steady while incipient, erratic only once developed. Clogged strainer: raised vibration argues against it. | 35 / 35 | **95.9% ± 0.4** | 100% | 91% |
+| `twin+desc` | Cavitation: vibration is raised but steady while incipient, erratic only once developed. Clogged strainer: raised vibration argues against it. | 35 / 35 | 95.9% ± 0.4 | 100% | 91% |
+| `twin+both` | Both changes | 35 / 35 | **96.8% ± 0.4** | 100% | 98% |
 
 - **The description edit fixes the confusion completely.** All 15 cavitation→strainer errors are gone, with no new error of any kind. The remaining misses are clogged strainers and drifts at the noise floor, called normal.
 - **The general guidance line fixes a different error.** It doesn't touch cavitation, but it cuts PT-101 drift called normal from 5 to 1. A drift's flagged residuals are small in psi, so this fits the failure the line describes: dismissing a flagged reading because it is small.
-- **With the description edit, the agent clearly passes the rule table** (95.9% against 89.5%), but only after a fix guided by test errors. The paper reports its own error-guided rules separately for the same reason (97.1% on PRONTO).
+- **The two fixes add up.** Together they reach 96.8%. Only 10 of 315 diagnoses are wrong: 9 are three clogged-strainer windows at severity 0.08–0.13, where suction pressure is within one standard deviation of normal (PT-100 |z| < 1), and 1 is a mild PT-101 drift. Each is called normal, which is probably as far as this evidence goes.
+- **With both fixes, the agent clearly passes the rule table** (96.8% against 89.5%), but only after fixes guided by test errors. The paper reports its own error-guided rules separately for the same reason (97.1% on PRONTO).
 - **The dev check is weak.** The dev set has only two low-severity cavitation windows.
 
-The two fixes have not been tried together. The fixes cost about $8.
+The fixes cost about $12.
 
 ### Grounding of the justifications
 

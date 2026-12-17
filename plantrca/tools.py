@@ -178,6 +178,7 @@ CONDITION_TOOLS = {
     "twin+rules": list(EVIDENCE_TOOLS),
     "twin+guide": list(EVIDENCE_TOOLS),
     "twin+desc": list(EVIDENCE_TOOLS),
+    "twin+both": list(EVIDENCE_TOOLS),
 }
 
 SUBMIT = {

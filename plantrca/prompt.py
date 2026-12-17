@@ -165,6 +165,7 @@ def system_prompt(condition: str) -> str:
     twin+rules  (3) twin + the fault signature table and the drift-vs-wear valve rule
     twin+guide  twin + one line: trust flagged readings even when small (error-guided)
     twin+desc   twin with the cavitation and strainer descriptions revised (error-guided)
+    twin+both   twin+desc plus the twin+guide line
     """
     head = ROLE_AGENT + STATION + "\n" + STATES_TEXT + "\n"
     if condition == "raw":
@@ -179,4 +180,6 @@ def system_prompt(condition: str) -> str:
         return head + GUIDANCE_TWIN + GUIDE_SEVERITY + "\n" + WORKFLOW_TWIN
     if condition == "twin+desc":
         return ROLE_AGENT + STATION + "\n" + STATES_TEXT_DESC + "\n" + GUIDANCE_TWIN + "\n" + WORKFLOW_TWIN
+    if condition == "twin+both":
+        return ROLE_AGENT + STATION + "\n" + STATES_TEXT_DESC + "\n" + GUIDANCE_TWIN + GUIDE_SEVERITY + "\n" + WORKFLOW_TWIN
     raise ValueError(condition)
