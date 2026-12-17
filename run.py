@@ -221,6 +221,48 @@ def cmd_stats(a):
                 compare(ka, kb)
 
 
+SEV_BINS = [(0.05, 0.10), (0.10, 0.15), (0.15, 0.20), (0.20, 0.30), (0.30, 0.50)]
+
+
+def cmd_severity(a):
+    """Accuracy on fault windows by fault severity, pooled over the chosen test sets.
+
+    top-1: the true fault ranked first. detected: anything but normal ranked first.
+    A (condition, model) is shown only if it has a result for every fault window in the sets.
+    """
+    names = ["test", "fresh"] if a.set == "both" else [a.set]
+    sev = {c.id: c.severity for n in names for c in SETS[n][0]() if c.state != "normal"}
+    hits = defaultdict(lambda: defaultdict(list))  # (cond, model) -> case -> [(top1, detected)]
+    for r in _rows(DIAG):
+        if r["case"] in sev and r["error"] is None:
+            first = r["ranking"][0] if r["ranking"] else None
+            hits[(r["condition"], r["model"])][r["case"]].append((first == r["state"], first not in (None, "normal")))
+    for n in names:
+        bpath = _baselines_path(n)
+        if bpath.exists():
+            for r in json.loads(bpath.read_text())["rules"]:
+                if r["case"] in sev:
+                    hits[("rules", "-")][r["case"]].append((r["ranking"][0] == r["state"], r["ranking"][0] != "normal"))
+    groups = {k: v for k, v in hits.items() if len(v) == len(sev)}
+    in_bin = lambda lo, hi, x: lo <= x < hi or (hi == SEV_BINS[-1][1] and x == hi)
+    counts = [sum(in_bin(lo, hi, x) for x in sev.values()) for lo, hi in SEV_BINS]
+    head = "".join(f"{f'{lo:.2f}-{hi:.2f}':>13s}" for lo, hi in SEV_BINS)
+    print(f"{'+'.join(names)}: {len(sev)} fault windows; windows per bin: " + ", ".join(map(str, counts)))
+    for metric, idx in (("top-1 (right fault first)", 0), ("detected (not called normal)", 1)):
+        print(f"\n{metric}\n{'':30s}{head}")
+        for key in sorted(groups):
+            cells = []
+            for lo, hi in SEV_BINS:
+                v = [np.mean([h[idx] for h in hs]) for c, hs in groups[key].items() if in_bin(lo, hi, sev[c])]
+                cells.append(f"{np.mean(v):13.0%}")
+            print(f"{key[0]:11s} {key[1].replace('claude-', ''):18s}" + "".join(cells))
+    if a.misses:
+        print("\nwrong first choices by state and severity:")
+        for key in sorted(groups):
+            miss = sorted((sev[c], c) for c, hs in groups[key].items() if np.mean([h[0] for h in hs]) < 1)
+            print(f"  {key[0]} {key[1]}: " + ", ".join(f"{c}@{x:.2f}" for x, c in miss))
+
+
 def _mcnemar_exact(b: int, c: int) -> float:
     """Two-sided exact McNemar test: binomial on the discordant windows."""
     from math import comb
@@ -338,6 +380,9 @@ def main():
     st = sub.add_parser("stats", help="bootstrap CIs over windows and paired McNemar tests")
     st.add_argument("--set", choices=["test", "fresh", "pronto"], default="test")
     st.add_argument("--boot", type=int, default=10000)
+    sv = sub.add_parser("severity", help="accuracy on fault windows by fault severity")
+    sv.add_argument("--set", choices=["test", "fresh", "both"], default="both")
+    sv.add_argument("--misses", action="store_true", help="also list the windows with a wrong first choice")
     j = sub.add_parser("judge")
     j.add_argument("--judges", default="opus,gemini")
     j.add_argument("--condition", nargs="+", choices=["raw", "stats", "twin", "twin+rules", "twin+guide", "twin+desc", "twin+both"])
@@ -358,7 +403,7 @@ def main():
     a = p.parse_args()
     {"baselines": cmd_baselines, "diagnose": cmd_diagnose, "report": cmd_report,
      "judge": cmd_judge, "judge-report": cmd_judge_report,
-     "pronto": cmd_pronto, "pronto-report": cmd_pronto_report, "stats": cmd_stats}[a.cmd](a)
+     "pronto": cmd_pronto, "pronto-report": cmd_pronto_report, "stats": cmd_stats, "severity": cmd_severity}[a.cmd](a)
 
 
 if __name__ == "__main__":

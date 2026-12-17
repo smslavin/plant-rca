@@ -71,6 +71,7 @@ uv run python run.py diagnose --condition twin --repeats 3       # full test set
 uv run python run.py diagnose --condition twin --model claude-haiku-5-5 --repeats 3
 uv run python run.py report
 uv run python run.py stats --set test                          # CIs over windows, paired tests
+uv run python run.py severity --misses                          # accuracy by fault severity
 uv run python run.py baselines --set fresh                      # second test set, see below
 uv run python run.py diagnose --set fresh --condition twin+both --repeats 3
 uv run python run.py judge --judges opus,gemini --repeat 0      # grounding
@@ -144,7 +145,7 @@ The fixes cost about $12 on Sonnet and $0.39 on Haiku.
 
 ### How firm the results are
 
-Two checks, added after the fixes: window-level statistics, and a fresh test set.
+Three checks, added after the fixes: window-level statistics, a fresh test set, and accuracy by fault severity.
 
 **Uncertainty over windows.** `run.py stats` resamples windows with replacement within each state (10,000 draws) to give a 95% interval for balanced top-1, and compares two conditions on the same windows: a paired bootstrap difference, and McNemar's exact test on each window's majority vote. On the original test set:
 
@@ -171,6 +172,22 @@ Points of balanced top-1, 95% bootstrap interval, McNemar p. The step from raw d
 - **`twin+both` beats the rule table on both test sets,** by 7 to 10 points (p ≤ 0.008 everywhere).
 - **The floor is the same.** Every condition, rules included, misses the same faintest clogged strainers.
 - **One test set is not enough for a single headline number.** Sonnet `twin` scores 90.5% on the first set and 94.9% on the second; the rules go the other way, 89.5% to 87.6%. Differences of a few points between conditions on one set of 105 windows should be read with the intervals above.
+
+**Accuracy by fault severity.** `run.py severity` pools the fault windows of both test sets (180 windows) and bins them by severity. Share of windows with the right fault ranked first:
+
+| Severity (windows) | 0.05–0.10 (25) | 0.10–0.15 (15) | 0.15–0.20 (22) | 0.20–0.30 (48) | 0.30–0.50 (70) |
+|---|---|---|---|---|---|
+| Rules | 72% | 87% | 100% | 100% | 100% |
+| Sonnet `twin` | 56% | 73% | 100% | 99% | 100% |
+| Sonnet `twin+both` | **87%** | **87%** | 100% | 100% | 100% |
+| Haiku `twin` | 47% | 64% | 89% | 99% | 100% |
+| Haiku `twin+both` | 84% | 87% | 100% | 100% | 100% |
+
+- **Above 0.15 the twin conditions are essentially perfect; every difference between them lies below.** There, plain `twin` falls 16 points behind the rules.
+- **Plain `twin` loses those windows by naming the wrong fault, not by missing it.** In the lowest bin Sonnet `twin` calls 77% of windows faulty but names the right fault in only 56%, mostly cavitation called a clogged strainer.
+- **`twin+both` never names the wrong fault.** In every bin its share of faults detected equals its top-1: each miss is a fault called normal. The rules instead misname drifts and, on the fresh set, flag normal windows as faults.
+- **The remaining misses are the limit of the evidence.** Five of Sonnet `twin+both`'s six missed windows are clogged strainers at severity 0.13 or below, and the rules miss all five too. Only one miss, a drift at 0.08, is the agent's alone.
+- **Without physics, size does not help enough.** On the original test set, at severity 0.30–0.50 `stats` still scores only 94% and `raw` 63–68%. Their misses are drifts and throttled valves, which statistics do not show however large they are.
 
 The fresh-set runs cost about $10.50: $9.30 on Sonnet and $1.20 on Haiku.
 
