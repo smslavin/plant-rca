@@ -239,19 +239,32 @@ PRONTO has no simple physics model, so the agent gets the statistical tools only
 | Statistical tools | 73.7% ± 0.4 | 78.1% | 69.2% ± 1.6 | 85.4% | 89.5% without autoencoder, 90.8% with |
 | No tools | 40.3% ± 1.2 | 65.7% | 40.6% ± 0.4 | 59.7% | 28.3% |
 | Statistical tools + station's severity line (`stats+guide`) | 73.0% ± 0.4 | 76.2% | 68.9% ± 2.4 | 84.1% | — |
+| Statistical tools, the paper's state descriptions (local run, see below) | **84.8% ± 0.0** | 88.6% | 78.7% ± 0.9 | 86.3% | — |
 
 The paper's no-tools baseline was set up differently: it gave the model the dataset's technical report and asked for a single answer.
 
 Per-state top-1 with tools, Sonnet 5.5: normal 75%, air blockage 86%, air leakage 60%, diverted flow 48%, slugging 100%.
 
 - **The tools still carry the method on real data.** They add 33 points over the raw table with Sonnet and 29 with Haiku (95% intervals over windows +24 to +42 and +20 to +38).
-- **This reimplementation comes in 16 points below the paper.** The paper's 89.5% is outside the 95% interval for Sonnet (66% to 81%), so this is not sampling noise. Two confusions account for most of the gap. Diverted flow is called air leakage in 32 of 63 Sonnet diagnoses: the technical report says diverted flow is hard to see at the riser top, and the agent reads its small signature as a leak. Air leakage is called air blockage in 17.
+- **This reimplementation comes in 16 points below the paper.** The paper's 89.5% is outside the 95% interval for Sonnet (66% to 81%), so this is not sampling noise. Two confusions account for most of the gap. Diverted flow is called air leakage in 32 of 63 Sonnet diagnoses: the technical report says diverted flow is hard to see at the riser top, and the agent reads its small signature as a leak. Air leakage is called air blockage in 17. Most of the gap turns out to be the state descriptions; see below.
 - **Normal is missed only where the faults were run.** Every normal window at the eight other setpoints was diagnosed correctly. At the two setpoints shared with the fault tests (120 Sm3/h with 0.1 kg/s, and 150 Sm3/h with 0.5 kg/s), only 14 of 30 were. Those normal windows come from different test days, so day-to-day differences may look like faults against the pooled reference.
 - **Slugging is easy for the agent here, as in the paper's setup.** Slugging happens at low air flows with no recorded normal operation, so the setpoint tool reports no normal reference. The slugging description says slugging occurs outside the recorded normal setpoints.
 - **Sonnet's second choices are weak on real data:** its top-2 is only 4 points above its top-1, against 8 for the paper's agent.
 - **The station's severity fix does not carry over.** `stats+guide` adds the one piece of `twin+both` that applies here unchanged: the line telling the agent not to discount a flagged reading because it is small. The cavitation and strainer descriptions have no PRONTO counterpart, and PRONTO's descriptions were not tuned on its errors, since there is no PRONTO dev set. Accuracy stays flat (Sonnet 73.7% → 73.0%, paired difference −0.6, 95% interval −3.5 to +1.9; Haiku 69.2% → 68.9%), but the errors move. Normal drops from 75% to 67% on Sonnet and from 70% to 56% on Haiku, while the faults gain a few points each. On the station the error was dismissing small flagged readings. Here it is telling two faults apart, and trusting the flags more mostly makes normal windows look faulty. The fix was specific to the station's error.
 
-The likeliest cause of the gap is the state descriptions. The paper's are hand-written and longer, and its own ablations show the prompt content matters. This has not been tested: the next step is to run this code with the paper's descriptions, locally and uncommitted because of their license, to see how much of the 16 points they recover.
+**Most of the gap is the state descriptions.** The same code was run with the paper's descriptions in place of mine: its sections on variable types, controller behavior and the five states, with its tag names mapped to these, and its autoencoder instructions left out. The facility section, tools, guidance and workflow were unchanged. Because the paper's prompt is under a noncommercial license, this ran locally and its text is not in this repository; the scripts that build and run it are kept out of git.
+
+| PRONTO, 3 runs | Top-1 | Normal | Air blockage | Air leakage | Diverted flow | Slugging |
+|---|---|---|---|---|---|---|
+| Sonnet 5.5, my descriptions | 73.7% | 75% | 86% | 60% | 48% | 100% |
+| Sonnet 5.5, paper's descriptions | **84.8%** | 89% | 86% | 52% | **97%** | 100% |
+| Haiku 5.5, my descriptions | 69.2% | 70% | 84% | 56% | 48% | 89% |
+| Haiku 5.5, paper's descriptions | **78.7%** | 76% | 86% | 52% | **81%** | 98% |
+
+- **The paper's descriptions add 11 points on Sonnet and 10 on Haiku** (paired differences +11.1, 95% interval +5.7 to +16.5, and +9.5, +5.4 to +13.7; p = 0.002 each). Sonnet is right on 13 windows it got wrong before and wrong on 1 it got right. The paper's 89.5% is now inside Sonnet's interval (78.7% to 90.5%), so the remaining 5 points are not distinguishable from noise.
+- **Diverted flow accounts for almost all of it.** Diverted flow called air leakage falls from 32 to 2 on Sonnet. The paper's description says diverted flow shifts the two upstream pressures, the air delivery pressure and the mixing-zone pressure, while the separators stay normal. Mine, kept to the technical report, said the change shows only near the riser base and is small in 1 Hz data. The upstream shift is there in the data, and it is readable.
+- **Air leakage does not improve** (60% to 52%) and is still mostly called air blockage. The paper's descriptions predict opposite movements of the air delivery pressure for the two faults, but that does not separate them in these windows.
+- **The tools carry over to real data; much of the paper's advantage is in its prompt.** The paper's descriptions predict a direction for most tags under each fault. They read as written by people who knew how these faults show in this rig's data, while mine were limited to what the technical report states. A description of that quality is plant knowledge that someone has to write down, and the method depends on it.
 
 To run it, put the three CSVs (`data/PRONTO/Testday{2,3,4}_merged.csv` in the paper's repository) in `data/pronto/`, then:
 
@@ -267,7 +280,7 @@ The PRONTO runs cost about $7.10 for 1,260 diagnoses, plus $3.50 for the 630 `st
 
 ## Caveats
 
-- The same person wrote the simulator and the state descriptions the agent reads, so the descriptions fit the simulated faults better than they would fit a real plant. The PRONTO check above is the real-data counterpart: there the same tools reach 74% rather than 90%.
+- The same person wrote the simulator and the state descriptions the agent reads, so the descriptions fit the simulated faults better than they would fit a real plant. The PRONTO check above is the real-data counterpart: there the same tools reach 74% with descriptions written from the technical report, and 85% with the paper's.
 - The rule baseline was corrected once after seeing test-set errors: drift and wear are now told apart by the sign of the valve residual. Later tuning uses the dev set only. The fresh test set checks both the rules and the agent fixes on windows drawn afterwards.
 - Each test set has 15 windows per state, so a 95% interval on one condition spans about ±5 points. Single-set gaps of a few points are within that.
 - The grounding grades come from LLM judges that disagree on about one diagnosis in five. Only a small sample was checked by hand.
