@@ -17,6 +17,7 @@ change the model under test.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from dataclasses import asdict, dataclass, field
@@ -70,26 +71,78 @@ def _check_ranking(ranking, states=STATES) -> str | None:
     return None
 
 
+def window_name(case_id: str) -> str:
+    """The name the agent sees for a window. Case ids carry the true state (T-cavitation-05),
+    so the agent gets an opaque name instead; results keep the real id."""
+    return "W-" + hashlib.sha256(case_id.encode()).hexdigest()[:8]
+
+
+def user_message(case: Case, condition: str) -> str:
+    if condition == "raw":
+        return f"Window {window_name(case.id)}. FIC-101 setpoint {case.setpoint:.0f} gpm.\n\n{raw_trend(case.window)}"
+    return f"Diagnose window {window_name(case.id)}: one hour of one-minute data from the PT-101 booster station. Use your tools."
+
+
 def diagnose(case: Case, twin: Twin, condition: str, usage: llm.Usage, model: str = llm.AGENT_MODEL, repeat: int = 0, effort: str = "medium") -> Result:
     """The booster station. pronto.diagnose is the same loop on the PRONTO facility."""
     res = Result(case.id, case.state, case.severity, condition, model, repeat)
     box = Toolbox(twin, case.window, case.setpoint)
     if condition == "raw":
         tools = [SUBMIT]
-        user = f"Window {case.id}. FIC-101 setpoint {case.setpoint:.0f} gpm.\n\n{raw_trend(case.window)}"
     else:
         tools = [EVIDENCE_TOOLS[n] for n in CONDITION_TOOLS[condition]] + [SUBMIT]
-        user = f"Diagnose window {case.id}: one hour of one-minute data from the PT-101 booster station. Use your tools."
-    return run_loop(res, system_prompt(condition), user, tools, CONDITION_TOOLS[condition], box, STATES, usage, model, effort)
+    return run_loop(res, system_prompt(condition), user_message(case, condition), tools, CONDITION_TOOLS[condition], box, STATES, usage, model, effort)
+
+
+class _Calls:
+    """Runs one model's tool calls against the toolbox, with the same budget and checks for every provider."""
+
+    def __init__(self, res: Result, allowed: list[str], box, states):
+        self.res, self.allowed, self.box, self.states = res, allowed, box, states
+        self.evidence_calls = 0
+        self.done = False
+
+    def run(self, name: str, args) -> tuple[str, bool]:
+        """(tool output, is_error)."""
+        args = args if isinstance(args, dict) else {}
+        res = self.res
+        if name == "submit_diagnosis":
+            err = _check_ranking(args.get("ranking"), self.states)
+            if err:
+                return err, True
+            res.ranking = list(args["ranking"])
+            c = args.get("confidence")
+            res.confidence = float(c) if isinstance(c, (int, float)) else None
+            res.justification = str(args.get("justification", ""))
+            self.done = True
+            return "Diagnosis recorded.", False
+        if name not in self.allowed:
+            return f"Unknown tool {name}.", True
+        if self.evidence_calls >= MAX_EVIDENCE_CALLS:
+            return "Tool budget used up (10 calls). Call submit_diagnosis now.", True
+        self.evidence_calls += 1
+        out = self.box.call(name, args)
+        res.calls.append({"name": name, "input": args, "output": out})
+        return out, False
+
+
+NUDGE = "Call submit_diagnosis now with your ranking."
 
 
 def run_loop(res: Result, system: str, user: str, tools: list[dict], allowed: list[str], box, states, usage: llm.Usage, model: str, effort: str) -> Result:
     """The tool-use loop shared by every plant. box.call(name, args) runs an evidence tool."""
     t0 = time.time()
-    messages: list[dict] = [{"role": "user", "content": user}]
-    evidence_calls = 0
-    nudges = 0
+    calls = _Calls(res, allowed, box, states)
+    (_loop_gemini if model.startswith("gemini") else _loop_claude)(res, system, user, tools, calls, usage, model, effort)
+    if not res.ranking and res.error is None:
+        res.error = "no diagnosis submitted"
+    res.seconds = round(time.time() - t0, 1)
+    return res
 
+
+def _loop_claude(res, system, user, tools, calls, usage, model, effort) -> None:
+    messages: list[dict] = [{"role": "user", "content": user}]
+    nudges = 0
     for _ in range(MAX_TURNS):
         try:
             r = llm.claude().messages.create(
@@ -104,55 +157,76 @@ def run_loop(res: Result, system: str, user: str, tools: list[dict], allowed: li
             )
         except Exception as e:  # recorded, the batch carries on
             res.error = f"{type(e).__name__}: {e}"
-            break
+            return
         usage.add_claude(r)
         if r.stop_reason == "refusal":
             res.error = f"refusal: {r.stop_details}"
-            break
+            return
         messages.append({"role": "assistant", "content": r.content})
         uses = [b for b in r.content if b.type == "tool_use"]
         if not uses:
             if nudges >= 2:
                 res.error = "no diagnosis submitted"
-                break
+                return
             nudges += 1
-            messages.append({"role": "user", "content": "Call submit_diagnosis now with your ranking."})
+            messages.append({"role": "user", "content": NUDGE})
             continue
-
         results = []
-        done = False
         for b in uses:
-            args = b.input if isinstance(b.input, dict) else {}
-            if b.name == "submit_diagnosis":
-                err = _check_ranking(args.get("ranking"), states)
-                if err:
-                    results.append({"type": "tool_result", "tool_use_id": b.id, "content": err, "is_error": True})
-                    continue
-                res.ranking = list(args["ranking"])
-                c = args.get("confidence")
-                res.confidence = float(c) if isinstance(c, (int, float)) else None
-                res.justification = str(args.get("justification", ""))
-                results.append({"type": "tool_result", "tool_use_id": b.id, "content": "Diagnosis recorded."})
-                done = True
-                continue
-            if b.name not in allowed:
-                results.append({"type": "tool_result", "tool_use_id": b.id, "content": f"Unknown tool {b.name}.", "is_error": True})
-                continue
-            if evidence_calls >= MAX_EVIDENCE_CALLS:
-                out = "Tool budget used up (10 calls). Call submit_diagnosis now."
-                results.append({"type": "tool_result", "tool_use_id": b.id, "content": out, "is_error": True})
-                continue
-            evidence_calls += 1
-            out = box.call(b.name, args)
-            res.calls.append({"name": b.name, "input": args, "output": out})
-            results.append({"type": "tool_result", "tool_use_id": b.id, "content": out})
-        if done:
-            break
+            out, err = calls.run(b.name, b.input)
+            results.append({"type": "tool_result", "tool_use_id": b.id, "content": out, **({"is_error": True} if err else {})})
+        if calls.done:
+            return
         messages.append({"role": "user", "content": results})
-    else:
-        res.error = "turn limit"
+    res.error = "turn limit"
 
-    if not res.ranking and res.error is None:
-        res.error = "no diagnosis submitted"
-    res.seconds = round(time.time() - t0, 1)
-    return res
+
+def _loop_gemini(res, system, user, tools, calls, usage, model, effort) -> None:
+    """The same loop on Gemini: same prompt, tools, budget and checks; thinking level set from effort.
+
+    The model's full turn (thought signatures included) goes back into the history, as the
+    API requires for multi-turn function calling with thinking.
+    """
+    from google.genai import types
+
+    decls = [types.FunctionDeclaration(name=t["name"], description=t["description"], parameters_json_schema=t["input_schema"]) for t in tools]
+    config = types.GenerateContentConfig(
+        system_instruction=system,
+        tools=[types.Tool(function_declarations=decls)],
+        tool_config=types.ToolConfig(function_calling_config=types.FunctionCallingConfig(mode="VALIDATED")),
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+        thinking_config=types.ThinkingConfig(thinking_level=effort.upper()),
+        max_output_tokens=16000,
+    )
+    contents = [types.Content(role="user", parts=[types.Part(text=user)])]
+    nudges = 0
+    for _ in range(MAX_TURNS):
+        try:
+            r = llm.gemini().models.generate_content(model=model, contents=contents, config=config)
+        except Exception as e:  # recorded, the batch carries on
+            res.error = f"{type(e).__name__}: {e}"
+            return
+        m = r.usage_metadata
+        if m is not None:
+            usage.add(model, m.prompt_token_count or 0, (m.candidates_token_count or 0) + (m.thoughts_token_count or 0))
+        cand = r.candidates[0] if r.candidates else None
+        if cand is None or cand.content is None:
+            res.error = f"no content: {getattr(cand, 'finish_reason', None) or r.prompt_feedback}"
+            return
+        contents.append(cand.content)
+        uses = [p.function_call for p in cand.content.parts or [] if p.function_call]
+        if not uses:
+            if nudges >= 2:
+                res.error = "no diagnosis submitted"
+                return
+            nudges += 1
+            contents.append(types.Content(role="user", parts=[types.Part(text=NUDGE)]))
+            continue
+        parts = []
+        for fc in uses:
+            out, err = calls.run(fc.name, dict(fc.args or {}))
+            parts.append(types.Part.from_function_response(name=fc.name, response={"error" if err else "output": out}))
+        if calls.done:
+            return
+        contents.append(types.Content(role="user", parts=parts))
+    res.error = "turn limit"

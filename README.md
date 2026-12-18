@@ -54,7 +54,7 @@ The agent may make at most 10 evidence calls. [plantrca/prompt.py](plantrca/prom
 | `stats` | The statistical tools only. This is the paper's toolset without the autoencoder. |
 | `twin` | The statistical tools plus physics residuals. |
 | `twin+rules` | As `twin`, plus a signature table in the prompt that maps residual patterns to states. |
-| `twin+guide`, `twin+desc`, `twin+both` | Error-guided fixes to `twin`, added after the main runs; see below. |
+| `twin+both` | Error-guided fixes to `twin`, added after the first runs; see below. |
 
 There are two non-LLM baselines:
 - **Rules**, which ranks states by hand-written scores computed from the same physics and statistics evidence.
@@ -67,152 +67,135 @@ uv sync
 uv run pytest -q
 uv run python run.py baselines                                   # rules + supervised, no LLM
 uv run python run.py diagnose --condition twin --limit 7 --set dev
-uv run python run.py diagnose --condition twin --repeats 3       # full test set
-uv run python run.py diagnose --condition twin --model claude-haiku-5-5 --repeats 3
+uv run python run.py diagnose --condition twin                   # full test set, 1 run per window
+uv run python run.py diagnose --condition twin --model claude-haiku-5-5
+uv run python run.py diagnose --condition twin --model gemini-3.8-flash   # needs GEMINI_API_KEY
 uv run python run.py report
-uv run python run.py stats --set test                          # CIs over windows, paired tests
-uv run python run.py severity --misses                          # accuracy by fault severity
-uv run python run.py baselines --set fresh                      # second test set, see below
-uv run python run.py diagnose --set fresh --condition twin+both --repeats 3
-uv run python run.py judge --judges opus,gemini --repeat 0      # grounding
-uv run python run.py judge-report
+uv run python run.py stats --set test                            # CIs over windows, paired tests
+uv run python run.py severity --misses                           # accuracy by fault severity
+uv run python run.py baselines --set fresh                       # second test set, see below
+uv run python run.py diagnose --set fresh --condition twin+both
 ```
 
 `ANTHROPIC_API_KEY` goes in `.env`, or use `ant auth login`. `diagnose` can be resumed: it appends to `results/diagnose.jsonl` and skips any (case, condition, model, repeat) already there. The dev set (5 windows per state) is for tuning; the test set (15 per state, 105 windows) is not used for tuning. A second test set of the same size (`--set fresh`, seed 2029) was drawn after the error-guided fixes below, to check them on windows nobody had looked at.
 
+## A correction: the first results leaked the answer
+
+Every station result published here before 18 December 2026 was wrong. The agent's first message named the window by its case id, such as `T-pt101_drift-03`, which contains the true state. Some justifications said so outright: "The window name suggests pt101_drift, but the data show no drift, so it is ranked second." The agent now sees an opaque name (`W-3f9a1c2b`), and a test fails if any window's first message contains its id or a state name. The PRONTO results were not affected: their ids carry no label.
+
+The leak inflated every station number, by 5 to 32 points. For example, Sonnet 5.5 `twin` went from 90.5% to 77.1%, and `raw` from 47.9% to 16.2%. It also reversed the main conclusion: the agent did not beat the rule baseline, at best it ties it. All station runs below are clean reruns, at one run per window instead of three (the three runs gave the same first choice on 96% of windows before). The leaked results are kept out of git, and the grounding grades, which were made on leaked diagnoses, are withdrawn.
+
 ## Results
 
-December 2026. Sonnet 5.5 and Haiku 5.5 with adaptive thinking at effort `medium`, 105 test windows, 3 runs per condition and model. Top-1 is the share of windows where the true state is ranked first, top-2 where it is in the first two. Both are balanced across the seven states. ± is the standard deviation across runs; it only says how much the model varies on the same windows. The sampling uncertainty from which windows were drawn is much larger: with 15 windows per state, a 95% confidence interval spans about ±5 points (see [How firm the results are](#how-firm-the-results-are)). "Stable" counts the windows that got the same first choice in all 3 runs.
+December 2026, after the correction above. Sonnet 5.5 and Haiku 5.5 with adaptive thinking at effort `medium`, and Gemini 3.8 Flash at thinking level `medium` as a non-Claude check. 105 test windows, one run per condition and model. Top-1 is the share of windows where the true state is ranked first, top-2 where it is in the first two. Both are balanced across the seven states. With 15 windows per state, a 95% confidence interval spans about ±7 points (see [How firm the results are](#how-firm-the-results-are)).
 
-| Condition | Sonnet top-1 | Sonnet top-2 | Sonnet stable | Haiku top-1 | Haiku top-2 | Haiku stable |
-|---|---|---|---|---|---|---|
-| `raw` | 47.9% ± 1.6 | 92.7% | 85 / 105 | 54.6% ± 2.5 | 95.2% | 76 / 105 |
-| `stats` | 77.8% ± 0.9 | 100% | 100 / 105 | 76.8% ± 0.4 | 100% | 99 / 105 |
-| `twin` | 90.5% ± 0.8 | 100% | 103 / 105 | 87.6% ± 0.0 | 100% | 100 / 105 |
-| `twin+rules` | **91.4% ± 0.0** | 100% | 105 / 105 | 87.6% ± 0.8 | 99.7% | 100 / 105 |
+| Condition | Sonnet top-1 | Sonnet top-2 | Haiku top-1 | Haiku top-2 | Gemini top-1 |
+|---|---|---|---|---|---|
+| `raw` | 16.2% | 50.5% | 26.7% | 59.0% | |
+| `stats` | 62.9% | 91.4% | 66.7% | 91.4% | |
+| `twin` | 77.1% | 95.2% | 80.0% | 97.1% | **87.6%** |
+| `twin+rules` | 81.0% | 97.1% | 81.0% | 96.2% | |
+| `twin+both` (error-guided, see below) | 84.8% | 97.1% | **89.5%** | 96.2% | |
 
 | Baseline, no LLM | Top-1 | Top-2 |
 |---|---|---|
-| Rules | 89.5% | 96.2% |
+| Rules | **89.5%** | 96.2% |
 | Supervised, 5 labels per state | 55.0% | 72.4% |
 | Supervised, 20 labels per state | 74.5% | 87.6% |
 | Supervised, 60 labels per state | 84.8% | 94.3% |
 
 Per-state top-1, Sonnet 5.5:
 
-| State | `raw` | `stats` | `twin` | `twin+rules` |
-|---|---|---|---|---|
-| normal | 100% | 100% | 100% | 100% |
-| pt101_drift | 33% | 47% | 89% | 93% |
-| impeller_wear | 24% | 91% | 100% | 100% |
-| cavitation | 24% | 76% | 67% | 67% |
-| clogged_strainer | 40% | 73% | 78% | 80% |
-| xv101_throttled | 47% | 58% | 100% | 100% |
-| motor_bearing_fault | 67% | 100% | 100% | 100% |
+| State | `raw` | `stats` | `twin` | `twin+rules` | `twin+both` |
+|---|---|---|---|---|---|
+| normal | 100% | 100% | 100% | 100% | 100% |
+| pt101_drift | 0% | 47% | 67% | 67% | 73% |
+| impeller_wear | 0% | 60% | 73% | 100% | 80% |
+| cavitation | 0% | 47% | 53% | 53% | 100% |
+| clogged_strainer | 7% | 53% | 53% | 53% | 53% |
+| xv101_throttled | 0% | 33% | 93% | 93% | 87% |
+| motor_bearing_fault | 7% | 100% | 100% | 100% | 100% |
 
-- **Each part of the twin adds accuracy.** Statistics add 30 points over raw data and physics adds 13 more. Both gaps are many times the run-to-run spread.
-- **Physics helps most on faults that statistics barely show.** These are a drifting transmitter and a partly closed isolation valve. In both, one reading disagrees with the pump curve while every tag still looks close to normal on its own.
-- **A signature table in the prompt adds nothing measurable.** `twin+rules` scores one window higher than `twin` with Sonnet and the same with Haiku (paired difference +1.0 point, 95% CI −1.9 to +3.8), and within one window on the fresh test set too. It does make Sonnet fully consistent: the same first choice in all 3 runs on every window.
-- **The tools matter more than the model.** Haiku 5.5, at a twentieth of Sonnet's price per token, is within 3 points of Sonnet with the twin and within 1 point with statistics only. Haiku makes more tool calls (3.6 against 2.4 per diagnosis) and, with statistics only, flags 4% of normal windows as faults, which Sonnet never does. Without tools Haiku scores higher than Sonnet. Both are far from usable there.
-- **No labels needed.** The `twin` agent beats the supervised classifier even when the classifier gets 60 labeled windows per state.
-- **The agent ties or beats the rule table, depending on the windows.** On this test set the best agent scores two windows above the rules, within noise. On the fresh test set Sonnet `twin` beats the rules by 7.3 points (p = 0.04), mostly because the rules call 10 of 15 normal windows faulty there. They fail differently. The rules raise false alarms on normal windows. The agent never does with the twin, but it calls the mildest faults normal: all but one `twin` miss in the first Sonnet run had severity 0.13 or below. The agent's clearest advantage is a written justification citing the evidence; the accuracy edge is small and set-dependent.
-- **The errors run the opposite way from the paper's.** On the Tennessee Eastman benchmark, the paper's agent recognized normal operation only 27% of the time. Here normal is recognized every time with the twin, and the remaining errors are faults below the noise floor and cavitation mistaken for a clogged strainer.
-- **Confidence carries some signal.** For Sonnet with the twin, stated confidence averages 0.79 on right answers and 0.64 on wrong ones.
+- **Each part of the twin adds accuracy.** Statistics add 47 points over raw data on Sonnet and 40 on Haiku, and physics adds 14 and 13 more (p ≤ 0.003 for every step).
+- **Raw data alone is close to useless.** Without tools, Sonnet calls 73 of 90 fault windows normal.
+- **Physics helps most on faults that statistics barely show.** These are a partly closed isolation valve (33% → 93% on Sonnet) and a drifting transmitter. In both, one reading disagrees with the pump curve while every tag still looks close to normal on its own.
+- **The agent does not beat the rule table.** The rules, which rank states by hand-written scores from the same evidence, score 89.5%. Plain `twin` is 12.4 points below on Sonnet (95% interval −20.0 to −4.8, p = 0.011) and 9.5 below on Haiku (p = 0.052). The best agent condition, `twin+both`, ties the rules on both models and both test sets. The agent's clearest advantage is a written justification citing the evidence, not accuracy.
+- **Gemini 3.8 Flash is the strongest agent with the plain twin.** It scores 87.6%, within 2 points of the rules, and beats both Claude models on the same windows: it is right on 11 windows Sonnet missed and wrong on none Sonnet got right (p = 0.001; against Haiku 8 and 0, p = 0.008). It makes more tool calls (5.0 per diagnosis, against 2.7 for Sonnet and 3.6 for Haiku). Its stated confidence is near 0.95 whether it is right or wrong.
+- **Haiku is as accurate as Sonnet.** At a twentieth of the price per token, it scores the same or a few points higher in every condition with tools. None of those gaps is significant.
+- **The signature table helps unevenly.** `twin+rules` adds 3.8 points on Sonnet and 1.0 on Haiku on the test set (neither significant), but 11.4 on Sonnet (p < 0.001) and 5.7 on Haiku on the fresh set.
+- **Labels are cheap competition.** Plain `twin` scores between the supervised classifier's results with 20 and with 60 labeled windows per state.
+- **The errors run the opposite way from the paper's.** On the Tennessee Eastman benchmark, the paper's agent recognized normal operation only 27% of the time. Here every agent with the twin recognizes normal every time. The errors are faint faults called normal and cavitation called a clogged strainer.
+- **Confidence carries little signal.** For Sonnet with the twin, stated confidence averages 0.80 on right answers and 0.75 on wrong ones.
 
-The full set of 2,520 diagnoses cost about $16.50 on Sonnet 5.5 and $1.40 on Haiku 5.5.
+The clean test-set runs cost about $9.50 on Sonnet 5.5, $0.85 on Haiku 5.5 and $2.85 on Gemini 3.8 Flash.
 
 ### Fixing the cavitation errors (error-guided, not zero-shot)
 
-With the twin, every cavitation window at severity 0.10 or below was called a clogged strainer in all three runs, while every one at 0.13 or above was right. The evidence was there. On those windows, the tools flagged vibration as SEVERE INCREASE (VT-101 z = +4.4 to +10.9), while every clogged-strainer window had vibration within ±2.2, and the rule baseline got all five right. The agent saw the flag and dismissed it: "Vibration is only slightly high (+0.18 mm/s) … VT-101 isn't erratic." The cavitation description had said vibration is "high and erratic", and low-severity cavitation in the simulator raises vibration steadily.
+In the leaked runs, low-severity cavitation was regularly called a clogged strainer, though the tools flagged vibration as SEVERE INCREASE on those windows and every clogged-strainer window had vibration within ±2.2 standard deviations. The cavitation description had said vibration is "high and erratic", while low-severity cavitation in the simulator raises vibration steadily. The same error is the commonest one in the clean `twin` runs (7 of 15 cavitation windows on Sonnet, 9 on Haiku).
 
-Two fixes were written after seeing these test errors, checked on the dev set, then run on the test set (Sonnet 5.5, 3 runs each):
+Two fixes were written after seeing these test errors and checked on the dev set:
 
-| Condition | Change from `twin` | Dev top-1 | Test top-1 | Cavitation | PT-101 drift |
-|---|---|---|---|---|---|
-| `twin` | — | 34 / 35 | 90.5% ± 0.8 | 67% | 89% |
-| `twin+guide` | One line of guidance: a flagged reading is evidence even when its absolute change looks small | 33 / 35 | 92.1% ± 0.4 | 69% | 98% |
-| `twin+desc` | Cavitation: vibration is raised but steady while incipient, erratic only once developed. Clogged strainer: raised vibration argues against it. | 35 / 35 | 95.9% ± 0.4 | 100% | 91% |
-| `twin+both` | Both changes | 35 / 35 | **96.8% ± 0.4** | 100% | 98% |
+- **Guidance:** a flagged reading is evidence even when its absolute change looks small.
+- **Descriptions:** cavitation raises vibration steadily while incipient and erratically only once developed, and raised vibration argues against a clogged strainer.
 
-- **The description edit fixes the confusion completely.** All 15 cavitation→strainer errors are gone, with no new error of any kind. The remaining misses are clogged strainers and drifts at the noise floor, called normal.
-- **The general guidance line fixes a different error.** It doesn't touch cavitation, but it cuts PT-101 drift called normal from 5 to 1. A drift's flagged residuals are small in psi, so this fits the failure the line describes: dismissing a flagged reading because it is small.
-- **The two fixes add up.** Together they reach 96.8%. Only 10 of 315 diagnoses are wrong: 9 are three clogged-strainer windows at severity 0.08–0.13, where suction pressure is within one standard deviation of normal (PT-100 |z| < 1), and 1 is a mild PT-101 drift. Each is called normal, which is probably as far as this evidence goes.
-- **The fixes carry over to Haiku 5.5, and close the gap between the models.** With `twin+both`, Haiku goes from 87.6% to 96.8% ± 0.4, the same score as Sonnet, with the same 10 errors on the same windows. Its 19 cavitation-called-strainer errors and 8 drifts called normal all go. Haiku's run cost $0.39.
-- **With both fixes, the agent clearly passes the rule table** (96.8% against 89.5%), but only after fixes guided by test errors. The fresh test set below confirms the gap on unseen windows. The paper reports its own error-guided rules separately for the same reason (97.1% on PRONTO).
-- **The dev check is weak.** The dev set has only two low-severity cavitation windows.
+`twin+both` uses both. Separate runs of each fix (`twin+guide`, `twin+desc`) were made only in the leaked runs and have not been repeated.
 
-The fixes cost about $12 on Sonnet and $0.39 on Haiku.
+- **The description edit removes most of the confusion.** With `twin+both`, every cavitation window is right on both models on the test set, and on Sonnet on the fresh set. Haiku still calls 2 of 15 fresh cavitation windows a clogged strainer.
+- **The gain is significant on both models and both sets.** `twin+both` − `twin`: +7.6 points on Sonnet (p = 0.057) and +9.5 on Haiku (p = 0.013) on the test set; +13.3 (p < 0.001) and +9.5 (p = 0.006) on the fresh set.
+- **What remains is mostly faint faults called normal.** Seven of 15 clogged strainers on Sonnet's test run are called normal, and the drifts that are missed are called normal too.
+- **The dev check is weak.** The dev set has only two low-severity cavitation windows. The fresh test set below is the stronger check.
 
 ### How firm the results are
 
-Three checks, added after the fixes: window-level statistics, a fresh test set, and accuracy by fault severity.
+Three checks: window-level statistics, a fresh test set, and accuracy by fault severity.
 
-**Uncertainty over windows.** `run.py stats` resamples windows with replacement within each state (10,000 draws) to give a 95% interval for balanced top-1, and compares two conditions on the same windows: a paired bootstrap difference, and McNemar's exact test on each window's majority vote. On the original test set:
+**Uncertainty over windows.** `run.py stats` resamples windows with replacement within each state (10,000 draws) to give a 95% interval for balanced top-1. It compares two conditions on the same windows with a paired bootstrap difference and McNemar's exact test. On the test set:
 
 | Comparison, same 105 windows | Sonnet 5.5 | Haiku 5.5 |
 |---|---|---|
-| `stats` − `raw` | +29.8 (+22.9 to +36.5), p < 0.001 | +22.2 (+14.9 to +29.5), p < 0.001 |
-| `twin` − `stats` | +12.7 (+7.0 to +18.4), p < 0.001 | +10.8 (+5.7 to +16.2), p = 0.013 |
-| `twin+rules` − `twin` | +1.0 (−1.9 to +3.8), p = 1.0 | 0.0 (−1.9 to +1.9), p = 0.5 |
-| `twin` − rules | +1.0 (−5.1 to +7.3), p = 1.0 | −1.9 (−7.6 to +4.4), p = 0.63 |
-| `twin+both` − `twin` | +6.3 (+2.9 to +10.5), p = 0.016 | +9.2 (+4.8 to +14.0), p = 0.001 |
+| `stats` − `raw` | +46.7 (+38.1 to +55.2), p < 0.001 | +40.0 (+31.4 to +48.6), p < 0.001 |
+| `twin` − `stats` | +14.3 (+8.6 to +21.0), p < 0.001 | +13.3 (+7.6 to +20.0), p = 0.003 |
+| `twin+rules` − `twin` | +3.8 (0.0 to +8.6), p = 0.22 | +1.0 (−3.8 to +5.7), p = 1.0 |
+| `twin+both` − `twin` | +7.6 (+1.9 to +13.3), p = 0.057 | +9.5 (+3.8 to +15.2), p = 0.013 |
+| `twin` − rules | −12.4 (−20.0 to −4.8), p = 0.011 | −9.5 (−16.2 to −2.9), p = 0.052 |
+| `twin+both` − rules | −4.8 (−11.4 to +1.9), p = 0.33 | 0.0 (−6.7 to +6.7), p = 1.0 |
 
-Points of balanced top-1, 95% bootstrap interval, McNemar p. The step from raw data to statistics to the twin is solid. The signature table and the agent-versus-rules gap are not distinguishable from zero. Sonnet's lead over Haiku with the twin (+2.9, interval +0.6 to +5.7) rests on 4 windows (p = 0.13), so it is suggestive at most.
+Points of balanced top-1, 95% bootstrap interval, McNemar p.
 
-**A fresh test set.** The fixes were written after seeing test-set errors, so the test set flatters them. A second test set was drawn from a new seed (2029), same size and severity range, and run without looking at its windows first:
+**A fresh test set.** The fixes were written after seeing test-set errors, so the test set flatters them. A second test set was drawn from a new seed (2029), with the same size and severity range, and run without looking at its windows first:
 
-| Fresh test set, 3 runs | Sonnet 5.5 top-1 | Haiku 5.5 top-1 | Cavitation (S / H) | Clogged strainer (S / H) |
-|---|---|---|---|---|
-| Rules | 87.6% (82.9–92.4) | | 100% | 87% |
-| `twin` | 94.9% (90.8–98.4) | 91.7% (87.0–96.2) | 84% / 67% | 87% / 87% |
-| `twin+rules` | 94.3% (89.5–98.1) | 92.4% (87.9–96.5) | 80% / 67% | 87% / 87% |
-| `twin+both` | **98.1%** (95.2–100) | **97.5%** (94.6–100) | 100% / 100% | 87% / 87% |
+| Fresh test set | Sonnet 5.5 top-1 | Haiku 5.5 top-1 |
+|---|---|---|
+| Rules | 87.6% (82.9–92.4) | |
+| `twin` | 77.1% (69.5–83.8) | 82.9% (76.2–89.5) |
+| `twin+rules` | 88.6% (82.9–94.3) | 88.6% (82.9–93.3) |
+| `twin+both` | **90.5%** (84.8–95.2) | **92.4%** (87.6–97.1) |
 
-- **The fixes hold on unseen windows.** Cavitation was again the twin's main error, and `twin+both` got every cavitation window right on both models, without breaking any window `twin` had right. The gain is +3.2 points on Sonnet (interval +0.3 to +6.3; only 3 windows differ, p = 0.25) and +5.7 on Haiku (p = 0.03). Sonnet's plain `twin` simply made fewer cavitation errors on these windows.
-- **`twin+both` beats the rule table on both test sets,** by 7 to 10 points (p ≤ 0.008 everywhere).
-- **The floor is the same.** Every condition, rules included, misses the same faintest clogged strainers.
-- **One test set is not enough for a single headline number.** Sonnet `twin` scores 90.5% on the first set and 94.9% on the second; the rules go the other way, 89.5% to 87.6%. Differences of a few points between conditions on one set of 105 windows should be read with the intervals above.
+- **The fixes hold on unseen windows.** `twin+both` gets every cavitation window right on Sonnet, and beats `twin` on 14 windows and loses on none.
+- **The agent with fixes and the rules are level.** `twin+both` is 2.9 points above the rules on Sonnet and 4.8 above on Haiku, and neither gap is significant. They fail differently: the rules call 10 of 15 normal windows faulty on this set, while the agent with the twin calls no normal window faulty on either set.
+- **Plain `twin` scores the same on both sets** (Sonnet 77.1% each).
 
 **Accuracy by fault severity.** `run.py severity` pools the fault windows of both test sets (180 windows) and bins them by severity. Share of windows with the right fault ranked first:
 
 | Severity (windows) | 0.05–0.10 (25) | 0.10–0.15 (15) | 0.15–0.20 (22) | 0.20–0.30 (48) | 0.30–0.50 (70) |
 |---|---|---|---|---|---|
-| Rules | 72% | 87% | 100% | 100% | 100% |
-| Sonnet `twin` | 56% | 73% | 100% | 99% | 100% |
-| Sonnet `twin+both` | **87%** | **87%** | 100% | 100% | 100% |
-| Haiku `twin` | 47% | 64% | 89% | 99% | 100% |
-| Haiku `twin+both` | 84% | 87% | 100% | 100% | 100% |
+| Rules | **72%** | **87%** | **100%** | **100%** | **100%** |
+| Sonnet `twin` | 12% | 27% | 68% | 88% | 97% |
+| Sonnet `twin+both` | 44% | 67% | 82% | 94% | 100% |
+| Haiku `twin` | 28% | 27% | 77% | 92% | 99% |
+| Haiku `twin+both` | 56% | 73% | 91% | 96% | 100% |
 
-- **Above 0.15 the twin conditions are essentially perfect; every difference between them lies below.** There, plain `twin` falls 16 points behind the rules.
-- **Plain `twin` loses those windows by naming the wrong fault, not by missing it.** In the lowest bin Sonnet `twin` calls 77% of windows faulty but names the right fault in only 56%, mostly cavitation called a clogged strainer.
-- **`twin+both` never names the wrong fault.** In every bin its share of faults detected equals its top-1: each miss is a fault called normal. The rules instead misname drifts and, on the fresh set, flag normal windows as faults.
-- **The remaining misses are the limit of the evidence.** Five of Sonnet `twin+both`'s six missed windows are clogged strainers at severity 0.13 or below, and the rules miss all five too. Only one miss, a drift at 0.08, is the agent's alone.
-- **Without physics, size does not help enough.** On the original test set, at severity 0.30–0.50 `stats` still scores only 94% and `raw` 63–68%. Their misses are drifts and throttled valves, which statistics do not show however large they are.
+- **The rules win on faint faults.** Below severity 0.15, the rules name the right fault in 78% of windows; the best agent manages 62%. Above 0.30, every condition is close to perfect.
+- **The agent is conservative.** Most of its misses at low severity are faults called normal: in the lowest bin, Sonnet `twin+both` detects 56% of faults. The rules detect 88% there, at the price of the false alarms above.
+- **The fixes help across the low range,** tripling Sonnet's top-1 below 0.15 (18% to 53%).
 
-The fresh-set runs cost about $10.50: $9.30 on Sonnet and $1.20 on Haiku.
+The fresh-set runs cost about $5.70 on Sonnet and $0.50 on Haiku.
 
 ### Grounding of the justifications
 
-[plantrca/judge.py](plantrca/judge.py) checks whether each justification is backed by the evidence the agent saw. Two judges, Opus 5.5 and Gemini 3.8 Flash, get the same prompt. Each judge sees the agent's tool outputs, or for `raw` the data table and the reference values the agent was given. It never sees the true state, the model or the condition. The judge splits the justification into factual claims about the data and grades each one as supported, contradicted, or not in the evidence. A justification counts as grounded only if every claim is supported. The judge also records whether the evidence, taken as true, favours the agent's first choice over its second.
+[plantrca/judge.py](plantrca/judge.py) checks whether each justification is backed by the evidence the agent saw. Two judges, Opus 5.5 and Gemini 3.8 Flash, see the agent's tool outputs but never the true state, the model or the condition. The judge splits a justification into factual claims about the data and grades each as supported, contradicted, or not in the evidence. A justification counts as grounded only if every claim is supported.
 
-All 840 first-run diagnoses of the four main conditions, and the 210 of `twin+both`, were graded by both judges. For `twin+both` the judge reads the revised state descriptions the agent was given. Share of justifications graded as grounded:
-
-| Condition | Sonnet, Opus judge | Sonnet, Gemini judge | Haiku, Opus judge | Haiku, Gemini judge |
-|---|---|---|---|---|
-| `raw` | 78% | 90% | 63% | 93% |
-| `stats` | 84% | 95% | 66% | 90% |
-| `twin` | 79% | 91% | 66% | 93% |
-| `twin+rules` | 90% | 96% | 66% | 90% |
-| `twin+both` | 92% | 97% | 66% | 92% |
-
-- **The judges disagree, and Opus is closer to right.** They agree on grounding for 81% of diagnoses. In 158 of the 160 disagreements, Opus finds a problem that Gemini misses. In a hand check of 14 of those cases, 10 were real misreads, 3 were pedantic (for example "sigma" used loosely for a threshold score) and 1 was arguable.
-- **A misread usually means treating a flagged reading as normal.** For example, the justification says "the pump differential is essentially normal" when the tool flagged it ABNORMAL LOW, or says "the only strong anomaly" when a second tag was flagged SEVERE DECREASE.
-- **Haiku's accuracy hides weaker justifications.** With tools, Haiku is within 3 points of Sonnet on accuracy, but only 66% of its justifications are grounded, against 84% for Sonnet (by the Opus judge). Haiku's justifications make almost twice as many claims (15.9 against 8.9) and get more of them wrong.
-- **With the twin, an ungrounded justification is a warning sign.** In the `twin` and `twin+rules` conditions, 30% of diagnoses with an ungrounded justification were wrong, against 5% of those with a grounded one. With raw data or statistics only, grounding does not predict accuracy.
-- **The fixes made Sonnet's justifications more grounded, but not Haiku's.** With `twin+both`, Sonnet's grounded share rises from 79% to 92% by the Opus judge: on the same windows, 20 justifications became grounded and 6 stopped being (p = 0.009), and contradicted claims fall from 0.22 to 0.06 per justification. That fits the guidance line, which targets the commonest misread, treating a flagged reading as normal. Haiku stays at 66% (16 windows each way). With both fixes the models are equally accurate (96.8%), so the gap between them is now in the reasoning, not the answers.
-- **The judges are mostly stable.** Re-grading 56 diagnoses a second time, Gemini gave the same grounding verdict every time and Opus 93% of the time.
-
-Grading cost about $47: $39 for Opus and $8 for Gemini. Grading `twin+both` cost $11. A first pass that gave the judge the original state descriptions, and so marked correct incipient-cavitation calls as not following from the evidence, was discarded; it cost another $11.
+The grounding grades published earlier were made on leaked diagnoses and are withdrawn. The clean diagnoses have not yet been graded. Two observations from the leaked runs may still hold, but are unconfirmed: Haiku's justifications were less often grounded than Sonnet's, and with the twin, diagnoses with an ungrounded justification were wrong far more often.
 
 ## Real data: PRONTO
 
@@ -281,9 +264,9 @@ The PRONTO runs cost about $7.10 for 1,260 diagnoses, plus $3.50 for the 630 `st
 ## Caveats
 
 - The same person wrote the simulator and the state descriptions the agent reads, so the descriptions fit the simulated faults better than they would fit a real plant. The PRONTO check above is the real-data counterpart: there the same tools reach 74% with descriptions written from the technical report, and 85% with the paper's.
-- The rule baseline was corrected once after seeing test-set errors: drift and wear are now told apart by the sign of the valve residual. Later tuning uses the dev set only. The fresh test set checks both the rules and the agent fixes on windows drawn afterwards.
-- Each test set has 15 windows per state, so a 95% interval on one condition spans about ±5 points. Single-set gaps of a few points are within that.
-- The grounding grades come from LLM judges that disagree on about one diagnosis in five. Only a small sample was checked by hand.
+- The rule baseline was written by the same person, and corrected once after seeing test-set errors: drift and wear are now told apart by the sign of the valve residual. Later tuning uses the dev set only. The fresh test set checks both the rules and the agent fixes on windows drawn afterwards.
+- Each test set has 15 windows per state, and the station runs use one run per window, so a 95% interval on one condition spans about ±7 points. Single-set gaps of a few points are within that.
+- The station results were rerun after a label leak; see [the correction](#a-correction-the-first-results-leaked-the-answer). The PRONTO results come from the original runs, which did not leak.
 - An earlier version required a "thought" field on every tool call, documenting the agent's reasoning. Sonnet 5.5 refused those requests as reasoning extraction, so the field was removed.
 
 ## License

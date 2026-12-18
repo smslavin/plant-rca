@@ -257,3 +257,16 @@ def test_pronto_agent_cannot_call_station_tools(monkeypatch):
     assert r.error is None and r.calls == []
     assert fake.calls[1]["messages"][-1]["content"][0]["is_error"]
     assert "get_physics_residuals" not in str(fake.calls[0]["tools"])
+
+
+def test_agent_never_sees_the_label():
+    """Case ids carry the true state; the agent's first message must not."""
+    from plantrca.agent import user_message
+    from plantrca.dataset import dev_set, fresh_set, test_set
+
+    for case in test_set() + fresh_set() + dev_set():
+        for cond in ("raw", "twin"):
+            msg = user_message(case, cond)
+            assert case.id not in msg
+            assert not any(s in msg for s in STATES if s != "normal")
+            assert "normal-" not in msg
