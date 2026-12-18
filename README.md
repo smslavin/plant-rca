@@ -195,7 +195,7 @@ The fresh-set runs cost about $10.50: $9.30 on Sonnet and $1.20 on Haiku.
 
 [plantrca/judge.py](plantrca/judge.py) checks whether each justification is backed by the evidence the agent saw. Two judges, Opus 5.5 and Gemini 3.8 Flash, get the same prompt. Each judge sees the agent's tool outputs, or for `raw` the data table and the reference values the agent was given. It never sees the true state, the model or the condition. The judge splits the justification into factual claims about the data and grades each one as supported, contradicted, or not in the evidence. A justification counts as grounded only if every claim is supported. The judge also records whether the evidence, taken as true, favours the agent's first choice over its second.
 
-All 840 first-run diagnoses were graded by both judges. Share of justifications graded as grounded:
+All 840 first-run diagnoses of the four main conditions, and the 210 of `twin+both`, were graded by both judges. For `twin+both` the judge reads the revised state descriptions the agent was given. Share of justifications graded as grounded:
 
 | Condition | Sonnet, Opus judge | Sonnet, Gemini judge | Haiku, Opus judge | Haiku, Gemini judge |
 |---|---|---|---|---|
@@ -203,14 +203,16 @@ All 840 first-run diagnoses were graded by both judges. Share of justifications 
 | `stats` | 84% | 95% | 66% | 90% |
 | `twin` | 79% | 91% | 66% | 93% |
 | `twin+rules` | 90% | 96% | 66% | 90% |
+| `twin+both` | 92% | 97% | 66% | 92% |
 
 - **The judges disagree, and Opus is closer to right.** They agree on grounding for 81% of diagnoses. In 158 of the 160 disagreements, Opus finds a problem that Gemini misses. In a hand check of 14 of those cases, 10 were real misreads, 3 were pedantic (for example "sigma" used loosely for a threshold score) and 1 was arguable.
 - **A misread usually means treating a flagged reading as normal.** For example, the justification says "the pump differential is essentially normal" when the tool flagged it ABNORMAL LOW, or says "the only strong anomaly" when a second tag was flagged SEVERE DECREASE.
 - **Haiku's accuracy hides weaker justifications.** With tools, Haiku is within 3 points of Sonnet on accuracy, but only 66% of its justifications are grounded, against 84% for Sonnet (by the Opus judge). Haiku's justifications make almost twice as many claims (15.9 against 8.9) and get more of them wrong.
 - **With the twin, an ungrounded justification is a warning sign.** In the `twin` and `twin+rules` conditions, 30% of diagnoses with an ungrounded justification were wrong, against 5% of those with a grounded one. With raw data or statistics only, grounding does not predict accuracy.
+- **The fixes made Sonnet's justifications more grounded, but not Haiku's.** With `twin+both`, Sonnet's grounded share rises from 79% to 92% by the Opus judge: on the same windows, 20 justifications became grounded and 6 stopped being (p = 0.009), and contradicted claims fall from 0.22 to 0.06 per justification. That fits the guidance line, which targets the commonest misread, treating a flagged reading as normal. Haiku stays at 66% (16 windows each way). With both fixes the models are equally accurate (96.8%), so the gap between them is now in the reasoning, not the answers.
 - **The judges are mostly stable.** Re-grading 56 diagnoses a second time, Gemini gave the same grounding verdict every time and Opus 93% of the time.
 
-Grading cost about $47: $39 for Opus and $8 for Gemini.
+Grading cost about $47: $39 for Opus and $8 for Gemini. Grading `twin+both` cost $11. A first pass that gave the judge the original state descriptions, and so marked correct incipient-cavitation calls as not following from the evidence, was discarded; it cost another $11.
 
 ## Real data: PRONTO
 

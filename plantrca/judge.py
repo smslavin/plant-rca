@@ -24,7 +24,7 @@ import numpy as np
 from pydantic import BaseModel
 
 from plantrca.dataset import Case
-from plantrca.prompt import RAW_REFERENCE, STATES_TEXT, STATION
+from plantrca.prompt import RAW_REFERENCE, STATES_TEXT, STATES_TEXT_DESC, STATION
 from plantrca.station import TAGS
 from plantrca.tools import UNITS, raw_trend
 
@@ -43,14 +43,14 @@ class Grading(BaseModel):
     ranking_note: str
 
 
-SYSTEM = f"""\
+_SYSTEM = """\
 You check whether a diagnosis is grounded in its evidence. An assistant diagnosed one
 one-hour window of data from a water booster station. It saw the evidence below, chose a
 ranking of three candidate states, and wrote a justification. You do not know the true
 state and must not guess it: grade only the link between the justification and the evidence.
 
-{STATION}
-{STATES_TEXT}
+{station}
+{states}
 Your task:
 
 1. List every factual claim the justification makes about the data: a value, mean, range,
@@ -72,6 +72,18 @@ Your task:
    the evidence fits the second choice at least as well, or fits neither. Explain in
    ranking_note in one or two sentences.
 """
+
+# The judge reads the same state descriptions the agent was given: the error-guided
+# conditions revised two of them, and ranking_follows depends on the descriptions.
+_DESC_CONDITIONS = {"twin+desc", "twin+both"}
+
+
+def system_prompt(condition: str) -> str:
+    states = STATES_TEXT_DESC if condition in _DESC_CONDITIONS else STATES_TEXT
+    return _SYSTEM.format(station=STATION, states=states)
+
+
+SYSTEM = system_prompt("twin")
 
 
 def raw_summary(window: np.ndarray) -> str:

@@ -301,7 +301,7 @@ def cmd_judge(a):
 
     def one(r, j):
         try:
-            g = llm.judge(j, J.SYSTEM, J.user_message(r, cases[r["case"]]), J.Grading, usage)
+            g = llm.judge(j, J.system_prompt(r["condition"]), J.user_message(r, cases[r["case"]]), J.Grading, usage)
             return dict(grading=g.model_dump(), **J.summarize(g), error=None)
         except Exception as e:  # recorded, the batch carries on
             return dict(error=f"{type(e).__name__}: {e}")

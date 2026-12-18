@@ -196,7 +196,7 @@ def test_judge_sees_agent_evidence_but_not_label(tw):
     assert out in msg and "PT-101 reads low" in msg
     # The ranking names states, so check the label fields themselves stay out.
     for leak in ("twin", "claude", "severity", case.id):
-        assert leak not in msg and leak not in J.SYSTEM
+        assert leak not in msg and leak not in J.SYSTEM and leak not in J.system_prompt("twin+both")
 
     raw = dict(row, condition="raw", calls=[])
     msg = J.user_message(raw, case)
