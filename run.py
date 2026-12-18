@@ -296,6 +296,10 @@ def cmd_judge(a):
     key = lambda r, j: (r["case"], r["condition"], r["model"], r["repeat"], j, a.grade_pass)
     done = {(g["case"], g["condition"], g["model"], g["repeat"], g["judge"], g["pass"]) for g in _rows(JUDGE)}
     jobs = [(r, j) for j in a.judges.split(",") for r in rows if key(r, j) not in done]
+    if a.sample:  # a fixed, spread subset for the second judge: every k-th diagnosis
+        k = round(1 / a.sample)
+        keep = {id(r) for r in rows[::k]}
+        jobs = [(r, j) for r, j in jobs if j == "opus" or id(r) in keep]
     print(f"{len(jobs)} gradings to run")
     usage = llm.Usage()
 
@@ -307,14 +311,34 @@ def cmd_judge(a):
             return dict(error=f"{type(e).__name__}: {e}")
 
     RESULTS.mkdir(exist_ok=True)
+
+    def record(f, r, j, res):
+        out = dict(case=r["case"], state=r["state"], condition=r["condition"], model=r["model"], repeat=r["repeat"],
+                   judge=j, **{"pass": a.grade_pass}, top1=r["ranking"][0] == r["state"], **res)
+        f.write(json.dumps(out) + "\n")
+        f.flush()
+        return out
+
+    if a.batch:  # Opus through Message Batches at half price; other judges run as usual
+        bj = [(r, j) for r, j in jobs if j == "opus"]
+        jobs = [(r, j) for r, j in jobs if j != "opus"]
+        if bj:
+            ids = {f"g{i}": r for i, (r, _) in enumerate(bj)}
+            got = llm.batch_claude(llm.JUDGE_MODEL, [(cid, J.system_prompt(r["condition"]), J.user_message(r, cases[r["case"]]))
+                                                     for cid, r in ids.items()], J.Grading, usage)
+            with JUDGE.open("a") as f:
+                for cid, r in ids.items():
+                    g = got.get(cid, RuntimeError("missing from batch results"))
+                    res = (dict(error=f"{type(g).__name__}: {g}") if isinstance(g, Exception)
+                           else dict(grading=g.model_dump(), **J.summarize(g), error=None))
+                    record(f, r, "opus", res)
+            print(f"opus batch: {sum(isinstance(g, Exception) for g in got.values())} errors")
+
     with ThreadPoolExecutor(a.workers) as ex, JUDGE.open("a") as f:
         futs = {ex.submit(one, r, j): (r, j) for r, j in jobs}
         for fut in as_completed(futs):
             r, j = futs[fut]
-            out = dict(case=r["case"], state=r["state"], condition=r["condition"], model=r["model"], repeat=r["repeat"],
-                       judge=j, **{"pass": a.grade_pass}, top1=r["ranking"][0] == r["state"], **fut.result())
-            f.write(json.dumps(out) + "\n")
-            f.flush()
+            out = record(f, r, j, fut.result())
             if out["error"]:
                 print(f"{r['case']:24s} {r['condition']:10s} {j:6s} ERR {out['error'][:80]}")
             else:
@@ -391,6 +415,8 @@ def main():
     j.add_argument("--limit", type=int)
     j.add_argument("--pass", dest="grade_pass", type=int, default=0, help="1 = a second grading of the same diagnoses, for judge noise")
     j.add_argument("--workers", type=int, default=6)
+    j.add_argument("--batch", action="store_true", help="grade with Opus through the Message Batches API, at half price")
+    j.add_argument("--sample", type=float, help="grade only this share of diagnoses with judges other than Opus, for agreement")
     sub.add_parser("judge-report")
     pr = sub.add_parser("pronto", help="the real-data check on PRONTO (data in data/pronto/)")
     pr.add_argument("--condition", choices=["raw", "stats", "stats+guide"], default="stats")

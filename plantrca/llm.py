@@ -7,6 +7,7 @@ same system prompt, user message and schema.
 from __future__ import annotations
 
 import threading
+import time
 from collections import defaultdict
 from typing import TypeVar
 
@@ -49,14 +50,16 @@ class Usage:
             t[2] += cr
             t[3] += cw
 
-    def add_claude(self, r) -> None:
+    def add_claude(self, r, batch: bool = False) -> None:
         u = r.usage
+        # Batch requests cost half: book them at half the tokens, so cost() stays one formula.
+        k = 0.5 if batch else 1.0
         self.add(
             r.model,
-            u.input_tokens or 0,
-            u.output_tokens or 0,
-            getattr(u, "cache_read_input_tokens", 0) or 0,
-            getattr(u, "cache_creation_input_tokens", 0) or 0,
+            round(k * (u.input_tokens or 0)),
+            round(k * (u.output_tokens or 0)),
+            round(k * (getattr(u, "cache_read_input_tokens", 0) or 0)),
+            round(k * (getattr(u, "cache_creation_input_tokens", 0) or 0)),
         )
 
     def cost(self) -> float:
@@ -146,6 +149,46 @@ def parse_gemini(model: str, system: str, user: str, schema: type[T], usage: Usa
     if r.parsed is None:
         return schema.model_validate_json(r.text)
     return r.parsed
+
+
+def batch_claude(model: str, items: list[tuple[str, str, str]], schema: type[T], usage: Usage,
+                 effort: str = "medium", poll: float = 30.0) -> dict[str, T | Exception]:
+    """Message Batches at half price: items are (custom_id, system, user). Same request as parse_claude."""
+    import pydantic
+    from anthropic.lib._parse._transform import transformed_json_schema  # what messages.parse uses
+
+    fmt = {"type": "json_schema", "schema": transformed_json_schema(pydantic.TypeAdapter(schema))}
+    reqs = [
+        {"custom_id": cid, "params": {
+            "model": model, "max_tokens": 8000, "system": system,
+            "output_config": {"effort": effort, "format": fmt},
+            "messages": [{"role": "user", "content": user}],
+        }}
+        for cid, system, user in items
+    ]
+    b = claude().messages.batches.create(requests=reqs)
+    print(f"batch {b.id}: {len(reqs)} requests")
+    while b.processing_status != "ended":
+        time.sleep(poll)
+        b = claude().messages.batches.retrieve(b.id)
+        c = b.request_counts
+        print(f"  {b.processing_status}: {c.succeeded} ok, {c.errored} errored, {c.processing} processing", flush=True)
+    out: dict[str, T | Exception] = {}
+    for res in claude().messages.batches.results(b.id):
+        if res.result.type != "succeeded":
+            out[res.custom_id] = RuntimeError(f"{res.result.type}: {getattr(res.result, 'error', '')}")
+            continue
+        m = res.result.message
+        usage.add_claude(m, batch=True)
+        if m.stop_reason == "refusal":
+            out[res.custom_id] = RefusedError(str(getattr(m, "stop_details", "")))
+            continue
+        text = "".join(blk.text for blk in m.content if blk.type == "text")
+        try:
+            out[res.custom_id] = schema.model_validate_json(text)
+        except Exception as e:
+            out[res.custom_id] = e
+    return out
 
 
 def judge(which: str, system: str, user: str, schema: type[T], usage: Usage) -> T:
