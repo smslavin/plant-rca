@@ -205,7 +205,7 @@ The fresh-set runs cost about $5.70 on Sonnet and $0.50 on Haiku.
 
 [plantrca/judge.py](plantrca/judge.py) checks whether each justification is backed by the evidence the agent saw. Two judges, Opus 5.5 and Gemini 3.8 Flash, see the agent's tool outputs but never the true state, the model or the condition. For `twin+both` the judge reads the revised state descriptions the agent was given. The judge splits a justification into factual claims about the data and grades each as supported, contradicted, or not in the evidence. A justification counts as grounded only if every claim is supported. The judge also records whether the evidence, taken as true, favours the agent's first choice over its second.
 
-Opus graded all 420 clean `twin` and `twin+both` test-set diagnoses of Sonnet and Haiku, through the Message Batches API (`run.py judge --batch`). Gemini graded every fourth one (105), to check agreement. Share of justifications graded as grounded:
+Opus graded all 420 clean `twin` and `twin+both` test-set diagnoses of Sonnet and Haiku, through the [Message Batches API](https://platform.claude.com/docs/en/build-with-claude/batch-processing) (`run.py judge --batch`). Gemini graded every fourth one (105), to check agreement. Share of justifications graded as grounded:
 
 | Condition | Sonnet, Opus judge | Haiku, Opus judge | Sonnet, Gemini judge (sample) | Haiku, Gemini judge (sample) |
 |---|---|---|---|---|
@@ -221,7 +221,7 @@ The earlier grading of the leaked diagnoses reported a significant grounding gai
 
 ## Real data: PRONTO
 
-[plantrca/pronto.py](plantrca/pronto.py) runs the same agent loop on PRONTO (Stief et al., CC BY 4.0), the real multiphase flow rig on which the paper reports 90.8% top-1. Air and water are mixed, sent up a riser and separated again, with four seeded faults: air blockage, air leakage, diverted flow and slugging.
+[plantrca/pronto.py](plantrca/pronto.py) runs the same agent loop on PRONTO ([Stief et al., 2019](https://doi.org/10.1016/j.jprocont.2019.04.009); [dataset](https://doi.org/10.5281/zenodo.1341583), CC BY 4.0), the real multiphase flow rig on which the paper reports 90.8% top-1. Air and water are mixed, sent up a riser and separated again, with four seeded faults: air blockage, air leakage, diverted flow and slugging.
 
 **What matches the paper:**
 - The steady-state segments, taken from the paper's code and cited in `pronto.py` as data annotations.
@@ -271,7 +271,7 @@ Per-state top-1 with tools, Sonnet 5.5: normal 75%, air blockage 86%, air leakag
 - **Air leakage does not improve** (60% to 52%) and is still mostly called air blockage. The paper's descriptions predict opposite movements of the air delivery pressure for the two faults, but that does not separate them in these windows.
 - **The tools carry over to real data; much of the paper's advantage is in its prompt.** The paper's descriptions predict a direction for most tags under each fault. They read as written by people who knew how these faults show in this rig's data, while mine were limited to what the technical report states. A description of that quality is plant knowledge that someone has to write down, and the method depends on it.
 
-To run it, put the three CSVs (`data/PRONTO/Testday{2,3,4}_merged.csv` in the paper's repository) in `data/pronto/`, then:
+To run it, put the three CSVs (`data/PRONTO/Testday{2,3,4}_merged.csv` in the paper's repository: merged, labeled copies of the [Zenodo recordings](https://doi.org/10.5281/zenodo.1341583)) in `data/pronto/`, then:
 
 ```bash
 uv run python run.py pronto --condition stats --repeats 3
